@@ -19,7 +19,7 @@ Do not use Waldo for work you cannot undo, for data you may not share, or on a M
 
 A task you type into Waldo uses his tools only. Claude Code's own tools are off. Antigravity keeps its own, and is only told not to use them.
 
-Another app's agent keeps its shell. Waldo tells it to use the shell only when necessary, and to follow the permission mode of its session. That is an instruction, not a lock. The hard stops do not cover that shell.
+Another app's agent keeps its shell. Waldo tells it to use the shell only when necessary, and to follow the permission mode of its session. That is an instruction, not a lock. The hard stops do not cover that shell. <!-- check: KF shell rule -->
 
 ## Malware
 
