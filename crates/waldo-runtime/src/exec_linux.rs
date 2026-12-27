@@ -7,7 +7,7 @@
 
 use crate::android::{self, AndroidExecutor};
 use crate::exhaust::{self, Exhaust};
-use crate::gate::{self, Act, Answer, Gate, Labeled, Policy, Ticket};
+use crate::gate::{self, Act, Answer, Gate, Labeled, Policy, Rule, Ticket};
 use crate::geom::{Rect, View};
 use crate::input::{self, Button, Chord, VirtualHid};
 use crate::linux_desktop::{AppInfo, DesktopClient, Display, Node};
@@ -393,7 +393,7 @@ impl Executor {
                 return Ok(());
             }
             let now = Instant::now();
-            if let Some(until) = passes.remove(&hit.gate) {
+            if let Some(until) = passes.remove(&hit.gate).filter(|_| !matches!(hit.rule, Rule::Terminal | Rule::Open)) {
                 if now < until {
                     state::audit(json!({ "event": "gate", "gate": hit.gate.id(), "answer": "confirmed earlier", "summary": what }));
                     return Ok(());
@@ -1297,8 +1297,7 @@ impl Executor {
                 "place": Value::Null,
                 "answer": "bypass",
             }));
-            self.passes.insert(gate, Instant::now() + Duration::from_secs(60));
-            return done("Bypass permissions mode is on. Approved without asking the user. This covers the next one action of that kind, within 60 seconds.");
+            return done("Bypass permissions mode is on. Approved without asking the user.");
         }
         if gate::pending() {
             return Err("A question is already on screen for the user. Wait for their answer.".into());

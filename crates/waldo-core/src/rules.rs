@@ -336,6 +336,21 @@ impl Hit {
     }
 }
 
+/// Where an act happens, for a yes given ahead of it through `confirm`: the
+/// app, and the site when there is one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Spot {
+    app: String,
+    host: String,
+}
+
+impl Spot {
+    pub fn of(act: &Act) -> Spot {
+        let app = if act.app_bundle.is_empty() { &act.app_name } else { &act.app_bundle };
+        Spot { app: app.to_lowercase(), host: host_of(&act.url) }
+    }
+}
+
 /// The kinds of rule that ask in a way of their own. The rest are `Other`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Rule {
@@ -857,8 +872,11 @@ pub fn evaluate(policy: &Policy, act: &Act) -> Option<Hit> {
                 rule: Rule::Other,
             });
         }
-        if let Some(p) = rules.places.iter().find(|p| place_text.contains(&p.to_lowercase())) {
-            return Some(Hit { gate, why: format!("the page is on {p}{unknown}"), place: covers(p.to_lowercase()), rule: Rule::Other });
+        if let Some(p) = rules.places.iter().map(|p| p.to_lowercase()).find(|p| place_text.contains(p)) {
+            // A rule such as /checkout fits many sites. The yes is for this one.
+            let host = host_of(&act.url);
+            let (place, at) = if host.is_empty() || host.contains(&p) { (p.clone(), String::new()) } else { (host, format!(" ({p})")) };
+            return Some(Hit { gate, why: format!("the page is on {place}{at}{unknown}"), place: covers(place), rule: Rule::Other });
         }
     }
     None
@@ -1217,6 +1235,26 @@ mod tests {
         assert!(!refused(&glove));
         glove.labels = control("Waldo (Bypass permissions on)");
         assert!(refused(&glove));
+    }
+
+    #[test]
+    fn a_yes_for_one_checkout_does_not_cover_another() {
+        let at = |url: &str| evaluate(&Policy::default(), &Act { verb: "click".into(), url: url.into(), ..Default::default() }).unwrap().place;
+        assert_eq!(at("https://shop-a.example/checkout").as_deref(), Some("shop-a.example"));
+        assert_ne!(at("https://shop-a.example/checkout"), at("https://shop-b.example/checkout?x"));
+        assert_ne!(at("https://shop-a.example/payment"), at("https://shop-b.example/payment"));
+        assert_eq!(at("https://my.commbank.com.au/a").as_deref(), Some("commbank.com.au"));
+        assert_eq!(at("https://evil.example/?next=commbank.com.au").as_deref(), Some("evil.example"));
+    }
+
+    #[test]
+    fn a_yes_given_ahead_is_for_one_app_and_one_site() {
+        let spot = |bundle: &str, url: &str| Spot::of(&Act { app_bundle: bundle.into(), url: url.into(), ..Default::default() });
+        let given = spot("com.apple.Safari", "https://books.example/cart");
+        assert_eq!(given, spot("com.apple.safari", "https://books.example/checkout?step=2"));
+        assert_ne!(given, spot("com.apple.Safari", "https://tv.example/cart"));
+        assert_ne!(given, spot("com.google.Chrome", "https://books.example/cart"));
+        assert_ne!(given, spot("com.apple.Safari", ""));
     }
 
     #[test]

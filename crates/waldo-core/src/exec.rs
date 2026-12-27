@@ -4,7 +4,7 @@
 use crate::apps::{self, AppInfo, Seen};
 use crate::ax::{self, Element, Node, WalkOpts};
 use crate::exhaust::{self, Exhaust};
-use crate::gate::{self, Act, Answer, Gate, Hit, Labeled, Policy, Rule, Ticket};
+use crate::gate::{self, Act, Answer, Gate, Hit, Labeled, Policy, Rule, Spot, Ticket};
 use crate::geom::{Rect, View};
 use crate::hooks::{ActionHint, ActionKind, Hooks, NoopHooks};
 use crate::input::{self, Button, Chord};
@@ -205,8 +205,11 @@ pub struct Executor {
     table: Vec<Node>,
     view: View,
     woken: HashSet<i32>,
-    /// One-shot approvals from `confirm`, good for the next gated action.
-    passes: HashMap<Gate, Instant>,
+    /// One-shot approvals from `confirm`, good for the next gated action of
+    /// that kind, in the place where the person gave it.
+    passes: HashMap<Gate, (Instant, Vec<Spot>)>,
+    /// The app `see` read last. `confirm` is most likely about that one.
+    looked: Option<i32>,
     /// Timed approvals for one app or place.
     windows: HashMap<(Gate, String), Instant>,
     gate_timeout: Duration,
@@ -327,6 +330,7 @@ impl Executor {
             view: View::for_display(d.index, d.bounds, d.native, max_edge),
             woken: HashSet::new(),
             passes: HashMap::new(),
+            looked: None,
             windows: HashMap::new(),
             gate_timeout: Duration::from_secs(gate_secs),
             max_edge,
@@ -674,11 +678,12 @@ impl Executor {
             }
             let now = Instant::now();
             let shown = if matches!(hit.rule, Rule::Terminal | Rule::Open) { shown } else { "" };
-            if let Some(until) = passes.remove(&hit.gate).filter(|_| !matches!(hit.rule, Rule::Terminal | Rule::Open)) {
-                if now < until {
-                    state::audit(json!({ "event": "gate", "gate": hit.gate.id(), "answer": "confirmed earlier", "summary": what }));
-                    return Ok(());
-                }
+            let here = Spot::of(act);
+            let given = passes.get(&hit.gate).is_some_and(|(until, at)| now < *until && at.contains(&here));
+            if given && !matches!(hit.rule, Rule::Terminal | Rule::Open) {
+                passes.remove(&hit.gate);
+                state::audit(json!({ "event": "gate", "gate": hit.gate.id(), "answer": "confirmed earlier", "summary": what }));
+                return Ok(());
             }
             if let Some(place) = &hit.place {
                 if windows.get(&(hit.gate, place.clone())).is_some_and(|until| now < *until) {
@@ -796,6 +801,7 @@ impl Executor {
             None => self.front_to_look_at().ok_or("could not tell which app is in front")?,
         };
         self.exhaust.record_app(&app.name);
+        self.looked = Some(app.pid);
         let trusted = ax::trusted();
         let (win, walk) = if trusted && want_tree {
             self.walk_app(&app, b(args, "menubar", false))
@@ -2056,15 +2062,31 @@ impl Executor {
                 "summary": ax::clean(summary, 500),
                 "answer": "bypass",
             }));
-            self.passes.insert(gate, Instant::now() + Duration::from_secs(60));
             return done("Bypass permissions mode is on. Approved without asking.");
         }
         if gate::pending() {
             return Err("A question is already on screen for the user. Wait for their answer.".into());
         }
+        // The sentence is the AI's own. These lines are Waldo's, and they say
+        // where the yes will count.
+        let mut at: Vec<Spot> = Vec::new();
+        let mut facts = String::new();
+        let front = self.front_to_look_at();
+        for app in self.looked.and_then(apps::resolve).into_iter().chain(front) {
+            let act = self.act("confirm", &app);
+            let spot = Spot::of(&act);
+            if !at.contains(&spot) && !gate::is_waldo(&app.bundle, &app.name) {
+                facts.push_str(&format!("\n{}: {}", if at.is_empty() { "In" } else { "Or in" }, app.name));
+                let host = gate::host_of(&act.url);
+                if !host.is_empty() {
+                    facts.push_str(&format!(", on {host}"));
+                }
+                at.push(spot);
+            }
+        }
         match gate::ask_with_hooks(
             gate,
-            &ax::clean(summary, 500),
+            &format!("{}\n{facts}", ax::clean(summary, 500)),
             None,
             self.gate_timeout,
             self.hooks.as_mut(),
@@ -2072,8 +2094,8 @@ impl Executor {
             Answer::Deny => Err(format!("The user said no. {DENIED}")),
             Answer::Stop => Err(STOPPED.into()),
             _ => {
-                self.passes.insert(gate, Instant::now() + Duration::from_secs(60));
-                done("The user said yes. This covers the next one action of that kind, within 60 seconds.")
+                self.passes.insert(gate, (Instant::now() + Duration::from_secs(60), at));
+                done("The user said yes. This covers the next one action of that kind, in the app and on the site you asked from, within 60 seconds.")
             }
         }
     }
