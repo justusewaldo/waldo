@@ -156,6 +156,15 @@ const OPENCODE_FALLBACK_MODELS: &[(&str, &str, &str)] = &[
     ("google/gemini-4-neon", "Google/Gemini 4 Neon", "OpenCode ACP"),
 ];
 
+/// Codex on a ChatGPT plan, until Codex has said what it has.
+const CODEX_PLAN_MODELS: &[(&str, &str, &str)] = &[
+    ("gpt-6.3-astra", "GPT-6.3-Astra", "Most capable"),
+    ("gpt-6.2-sol", "GPT-6.2-Sol", "Fast, for everyday work"),
+    ("gpt-6.1-terra", "GPT-6.1 Terra", "Efficient, good at computer use"),
+    ("gpt-6-luna", "GPT-6-Luna", "Fast, for easier tasks"),
+];
+
+/// OpenAI's API, with a key.
 const CODEX_MODELS: &[(&str, &str, &str)] = &[
     ("gpt-4.1", "GPT-4.1", "Fast and accurate"),
     ("gpt-4.1-mini", "GPT-4.1 Mini", "Lowest latency"),
@@ -432,7 +441,8 @@ fn fallback_models_for(agent: Agent, direct_api: bool) -> Vec<DiscoveredModel> {
         (Agent::Gemini, true) => GEMINI_API_MODELS,
         (Agent::Gemini, false) => GEMINI_CLI_FALLBACK_MODELS,
         (Agent::OpenCode, _) => OPENCODE_FALLBACK_MODELS,
-        (Agent::Codex, _) => CODEX_MODELS,
+        (Agent::Codex, true) => CODEX_MODELS,
+        (Agent::Codex, false) => CODEX_PLAN_MODELS,
         (Agent::Grok, _) => GROK_MODELS,
         (Agent::Groq, _) => GROQ_MODELS,
         (Agent::OpenRouter, _) => OPENROUTER_MODELS,
@@ -551,7 +561,8 @@ pub fn default_model(agent: Agent, direct_api: bool) -> &'static str {
         (Agent::Gemini, false) => AGY_MODEL,
         // OpenCode's own model. It needs no key from another company.
         (Agent::OpenCode, _) => "opencode/big-pickle",
-        (Agent::Codex, _) => "gpt-4.1",
+        (Agent::Codex, true) => "gpt-4.1",
+        (Agent::Codex, false) => "gpt-6.3-astra",
         (Agent::Grok, _) => "grok-3-fast",
         (Agent::Groq, _) => "meta-llama/llama-4-scout-17b-16e-instruct",
         (Agent::OpenRouter, _) => "anthropic/claude-sonnet-5.5",
@@ -622,7 +633,8 @@ fn specs_from_fallback(agent: Agent, direct_api: bool) -> Vec<ModelSpec> {
         (Agent::Gemini, true) => specs_from(GEMINI_API_MODELS),
         (Agent::Gemini, false) => specs_from(GEMINI_CLI_FALLBACK_MODELS),
         (Agent::OpenCode, _) => specs_from(OPENCODE_FALLBACK_MODELS),
-        (Agent::Codex, _) => specs_from(CODEX_MODELS),
+        (Agent::Codex, true) => specs_from(CODEX_MODELS),
+        (Agent::Codex, false) => specs_from(CODEX_PLAN_MODELS),
         (Agent::Grok, _) => specs_from(GROK_MODELS),
         (Agent::Groq, _) => specs_from(GROQ_MODELS),
         (Agent::OpenRouter, _) => specs_from(OPENROUTER_MODELS),
@@ -668,6 +680,11 @@ pub fn resolve_model(agent: Agent, asked: Option<&str>, direct_api: bool) -> Str
     if let Some(h) = discovery::harness_by_id(agent.id(), false) {
         if let Some(target) = h.aliases.get(&low) {
             return target.clone();
+        }
+        // Waldo 1.0.0 offered models that a ChatGPT plan does not have. One
+        // saved from there would fail every run.
+        if agent == Agent::Codex && !direct_api && from_saved && !h.models.is_empty() && h.find_model(&m).is_none() {
+            return dynamic_default_model(agent, direct_api);
         }
     }
     if agent == Agent::Claude {
@@ -727,7 +744,7 @@ pub fn resolve_model(agent: Agent, asked: Option<&str>, direct_api: bool) -> Str
         (Agent::Gemini, "argon", true) => "gemini-4-neon".into(),
 
         // OpenAI / Codex aliases
-        (Agent::Codex, "mini" | "nano", _) => "gpt-4.1-mini".into(),
+        (Agent::Codex, "mini" | "nano", true) => "gpt-4.1-mini".into(),
 
         // Grok aliases
         (Agent::Grok, "mini", _) => "grok-3-mini-fast".into(),
@@ -1127,7 +1144,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let sample = json!({
-            "version": 2,
+            "version": 3,
             "fetchedAt": 1797192152051u64,
             "catalog": {
                 "surface": "cc",

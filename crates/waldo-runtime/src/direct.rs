@@ -952,7 +952,7 @@ mod tests {
             .filter(|a| a.has_cli())
             .map(|a| json!({ "id": a.id(), "brand": a.brand(), "name": a.name(), "interface": "cli_stream", "discovery_source": "t", "ready": false, "signed_in": false, "status_error": "signed out" }))
             .collect();
-        let snap = json!({ "version": 2, "fetched_at": 1, "fingerprint": "", "degraded": false, "harnesses": look });
+        let snap = json!({ "version": 3, "fetched_at": 1, "fingerprint": "", "degraded": false, "harnesses": look });
         std::fs::write(crate::discovery::cache_file(), snap.to_string()).unwrap();
 
         assert!(resolve_backend(None, None, None).is_err(), "no login and no key: nothing runs");

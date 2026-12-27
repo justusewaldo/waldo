@@ -11,7 +11,8 @@
 //!    - Claude Code: `claude auth status` + `~/.claude/cache/model-catalog/*-cc.json`
 //!      (including `provider_alias_targets` and per-model `effort_levels`).
 //!    - Pi (`pi`): `pi --mode rpc --no-session` (`get_available_models`).
-//!    - Codex (`codex`): `codex login status`.
+//!    - Codex (`codex`): `codex login status`, then `model/list` from
+//!      `codex app-server`, with or without `codex-acp`.
 //!    - Antigravity CLI: `agy login --status`, before its ACP probe.
 //! 3. Configured direct API keys probe standard `GET /v1/models` (or Gemini
 //!    `GET /v1beta/models`) via sanitized `curl`.
@@ -39,7 +40,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
-const CACHE_VERSION: u32 = 2;
+const CACHE_VERSION: u32 = 3;
 const CACHE_TTL_SECS: u64 = 300;
 const DEGRADED_TTL_SECS: u64 = 15;
 const PROBE_TIMEOUT: Duration = Duration::from_secs(10);
@@ -516,6 +517,8 @@ fn compute_fingerprint() -> String {
         }
         parts.push(format!("cc-catalog:{latest}"));
     }
+    // Some AIs are asked only once the person picks them.
+    parts.push(format!("picked:{}", crate::harness::chosen_id().unwrap_or_default()));
     parts.push(format!("keys:{}", mtime_secs(&keys::keys_file())));
     parts.push(format!("custom:{}", mtime_secs(&custom_harnesses_file())));
     for a in Agent::ALL {
@@ -926,22 +929,107 @@ fn probe_claude(bin: PathBuf) -> DiscoveredHarness {
     }
 }
 
+/// Every model Codex offers on this login, in Codex's own order, and its
+/// default. Codex keeps the list, so a new model needs no new Waldo.
+fn codex_models(bin: &Path) -> Result<(Vec<DiscoveredModel>, Option<String>), String> {
+    let spec = AcpSpec {
+        bin: bin.to_path_buf(),
+        args: vec!["app-server".into()],
+        cwd: default_workdir(),
+        drop_env: Agent::Codex.api_keys().iter().map(|s| (*s).to_string()).collect(),
+        probe_model_capabilities: false,
+    };
+    let mut client = acp::AcpClient::connect(&spec, &[])?;
+    let who = json!({ "clientInfo": { "name": "waldo", "title": "Waldo", "version": env!("CARGO_PKG_VERSION") } });
+    client.request("initialize", who, PROBE_TIMEOUT)?;
+    client.notify("initialized")?;
+    let mut all = Vec::new();
+    let mut cursor = Value::Null;
+    // It has a page or two. The limit is for a server that never ends.
+    for _ in 0..10 {
+        let page = client.request("model/list", json!({ "limit": 100, "cursor": cursor }), PROBE_TIMEOUT)?;
+        all.extend(page["data"].as_array().cloned().unwrap_or_default());
+        cursor = page["nextCursor"].clone();
+        if cursor.is_null() {
+            break;
+        }
+    }
+    let _ = client.close_fast();
+    Ok(parse_codex_models(&all))
+}
+
+/// Codex's `model/list`. Only the thinking levels Waldo has are kept: "ultra"
+/// hands work to more agents, and one screen has room for one.
+fn parse_codex_models(list: &[Value]) -> (Vec<DiscoveredModel>, Option<String>) {
+    let mut default = None;
+    let mut models = Vec::new();
+    for m in list.iter().filter(|m| m["hidden"] != true) {
+        let Some(id) = m["model"].as_str().or_else(|| m["id"].as_str()).filter(|s| !s.is_empty()) else { continue };
+        if m["isDefault"] == true {
+            default = Some(id.to_string());
+        }
+        let levels: Vec<String> = m["supportedReasoningEfforts"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|e| e["reasoningEffort"].as_str())
+            .filter(|e| matches!(*e, "low" | "medium" | "high" | "xhigh"))
+            .map(str::to_string)
+            .collect();
+        models.push(DiscoveredModel {
+            id: id.to_string(),
+            label: m["displayName"].as_str().unwrap_or(id).to_string(),
+            note: m["description"].as_str().unwrap_or("").to_string(),
+            section: "main".into(),
+            thinking: if levels.is_empty() {
+                ThinkingCapability::None
+            } else {
+                ThinkingCapability::SeparateEffort { levels, default_level: m["defaultReasoningEffort"].as_str().map(str::to_string) }
+            },
+            context_window: None,
+            supports_images: m["inputModalities"].as_array().map(|a| a.iter().any(|x| x == "image")),
+        });
+    }
+    (models, default)
+}
+
+/// `astra` for the newest Astra, and so on. Codex lists the newest first.
+fn codex_aliases(models: &[DiscoveredModel]) -> BTreeMap<String, String> {
+    let mut aliases = BTreeMap::new();
+    for m in models {
+        if let Some((_, family)) = m.id.rsplit_once('-').filter(|(_, f)| f.chars().all(|c| c.is_ascii_alphabetic())) {
+            aliases.entry(family.to_ascii_lowercase()).or_insert_with(|| m.id.clone());
+        }
+    }
+    aliases
+}
+
 fn probe_codex(bin: PathBuf) -> DiscoveredHarness {
+    let login = ask_login(Agent::Codex, &bin).0;
+    // Signed out, the list is not this person's, so there is nothing to ask.
+    let found = if matches!(login, Login::Out(_)) { None } else { codex_models(&bin).ok() };
+    let (models, current_model) = found.unwrap_or_default();
+    let aliases = codex_aliases(&models);
     if let Some(acp_bin) = find_binary("codex-acp") {
         let spec = AcpSpec {
             bin: acp_bin,
             args: Vec::new(),
             cwd: default_workdir(),
             drop_env: Agent::Codex.api_keys().iter().map(|s| (*s).to_string()).collect(),
-            probe_model_capabilities: true,
+            probe_model_capabilities: models.is_empty(),
         };
-        let probed = probe_acp_harness("codex", "ChatGPT", "Codex", spec, InterfaceKind::Acp);
-        if probed.ready {
+        let mut probed = probe_acp_harness("codex", "ChatGPT", "Codex", spec, InterfaceKind::Acp);
+        if probed.ready && login.known() != Some(false) {
+            probed.signed_in = login.known();
+            if models.is_empty() {
+                probed.aliases = codex_aliases(&probed.models);
+            } else {
+                (probed.models, probed.current_model, probed.aliases) = (models, current_model, aliases);
+            }
             return probed;
         }
     }
 
-    let login = ask_login(Agent::Codex, &bin).0;
     DiscoveredHarness {
         id: "codex".to_string(),
         brand: "ChatGPT".to_string(),
@@ -957,12 +1045,12 @@ fn probe_codex(bin: PathBuf) -> DiscoveredHarness {
         signed_in: login.known(),
         status_error: problem(login),
         plan: Some("ChatGPT".into()),
-        current_model: None,
+        current_model,
         current_thinking: None,
         modes: Vec::new(),
         auth_methods: vec!["chatgpt".into()],
-        aliases: BTreeMap::new(),
-        models: Vec::new(),
+        aliases,
+        models,
         variant_models: Vec::new(),
     }
 }
@@ -1295,7 +1383,7 @@ fn probe_all(all: bool, now: u64, fingerprint: String) -> DiscoverySnapshot {
         }));
     }
 
-    // 4. Codex (`codex-acp` if installed, else `codex login status`)
+    // 4. Codex (`codex login status`, `model/list`, and `codex-acp` if installed)
     if let Some(bin) = Agent::Codex.find().filter(|_| wanted("codex")) {
         jobs.push(Box::new(move || probe_codex(bin)));
     }
@@ -1441,7 +1529,7 @@ fn probe_all(all: bool, now: u64, fingerprint: String) -> DiscoverySnapshot {
             return !h.ready;
         }
         matches!(h.id.as_str(), "gemini" | "opencode" | "claude" | "codex")
-            && (!h.ready || (h.id == "gemini" && h.models.is_empty()))
+            && (!h.ready || (matches!(h.id.as_str(), "gemini" | "codex") && h.models.is_empty()))
     });
 
     DiscoverySnapshot {
@@ -1555,6 +1643,44 @@ mod tests {
         let out = agy_login("Error: not signed in; run 'agy login' to sign in");
         assert!(matches!(&out, Login::Out(why) if why.contains("agy login")));
         assert_eq!(agy_login("flag provided but not defined: -status"), Login::Unsure);
+    }
+
+    /// Lines as Codex 0.180.0 printed them, cut short.
+    #[test]
+    fn codex_says_which_models_it_has() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("waldo-codex-models-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let bin = dir.join("codex");
+        let script = r#"#!/bin/sh
+[ -n "$OPENAI_API_KEY" ] && exit 9
+[ "$1" = login ] && { [ -e "$0.out" ] && echo "Not logged in" || echo "Logged in using ChatGPT"; exit 0; }
+[ "$1" = app-server ] || exit 1
+touch "$0.served"
+read -r l; echo '{"id":1,"result":{"userAgent":"waldo"}}'; echo '{"method":"remoteControl/status/changed","params":{}}'
+read -r l; read -r l
+echo '{"id":2,"result":{"data":[{"id":"gpt-6.3-astra","model":"gpt-6.3-astra","displayName":"GPT-6.3-Astra","description":"Our most capable and intuitive model.","hidden":false,"supportedReasoningEfforts":[{"reasoningEffort":"low"},{"reasoningEffort":"xhigh"},{"reasoningEffort":"max"},{"reasoningEffort":"ultra"},{"reasoningEffort":"persistent"}],"defaultReasoningEffort":"low","inputModalities":["text","image","audio"],"isDefault":true}],"nextCursor":"p2"}}'
+read -r l; case "$l" in *p2*) ;; *) exit 1;; esac
+echo '{"id":3,"result":{"data":[{"id":"gpt-6.2-astra","model":"gpt-6.2-astra","displayName":"GPT-6.2-Astra","supportedReasoningEfforts":[]},{"id":"old","model":"old","hidden":true}],"nextCursor":null}}'
+read -r l
+"#;
+        std::fs::write(&bin, script).unwrap();
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let h = probe_codex(bin.clone());
+        assert!(h.ready && h.signed_in == Some(true));
+        assert_eq!(h.models.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), ["gpt-6.3-astra", "gpt-6.2-astra"]);
+        assert_eq!(h.current_model.as_deref(), Some("gpt-6.3-astra"));
+        assert_eq!(h.models[0].thinking.ui_levels(), ["low", "xhigh"]);
+        assert_eq!(h.aliases["astra"], "gpt-6.3-astra", "the newest one");
+
+        std::fs::remove_file(dir.join("codex.served")).unwrap();
+        std::fs::write(dir.join("codex.out"), "").unwrap();
+        let h = probe_codex(bin);
+        assert!(!h.ready && h.models.is_empty());
+        assert!(!dir.join("codex.served").exists(), "signed out, its server is not started");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

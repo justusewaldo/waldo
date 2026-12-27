@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.0.1, 2026-12-28
+
+- ChatGPT: Waldo now asks Codex which models your plan has, so GPT-6.3 Astra and every other current model shows up, with or without `codex-acp`. New ones appear without a new Waldo. `--model astra` picks the newest Astra.
+- ChatGPT: Low and Extra thinking now reach Codex. Before, Low was left out, and Extra ran as High.
+- A model that Codex does not have, saved from the old list, gives way to Codex's default.
+
 ## 1.0.0, 2026-12-28
 
 - Waldo.app: type a task and watch him work, on the Claude Code or Antigravity you have. Anyone can read all of the source.

@@ -1527,7 +1527,7 @@ mod tests {
                 json!({ "id": a.id(), "brand": a.brand(), "name": a.name(), "interface": "cli_stream", "discovery_source": "t",
                         "ready": on, "signed_in": on, "status_error": if on { None } else { Some(a.signed_out()) } })
             };
-            let v = json!({ "version": 2, "fetched_at": 1, "fingerprint": "", "degraded": false,
+            let v = json!({ "version": 3, "fetched_at": 1, "fingerprint": "", "degraded": false,
                             // This Mac may have the others too.
                             "harnesses": [one(Agent::Claude, claude), one(Agent::Gemini, agy), one(Agent::OpenCode, false), one(Agent::Codex, false)] });
             std::fs::write(crate::discovery::cache_file(), v.to_string()).unwrap();

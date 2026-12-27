@@ -52,12 +52,12 @@ fn build(cmd: &mut Command, turn: &Turn) {
     // Waldo replaces every MCP server the person set up, for this run only.
     cmd.arg("-c").arg(format!("mcp_servers={{waldo={}}}", codex_server(server)));
     cmd.arg("-c").arg(format!("developer_instructions={}", toml_string(&instructions())));
-    if let Some(t) = thinking.filter(|t| *t != Thinking::Off && *t != Thinking::Low) {
-        let effort = match t {
-            Thinking::XHigh => "high",
-            other => other.cli_effort(),
-        };
-        cmd.arg("-c").arg(format!("model_reasoning_effort={}", toml_string(effort)));
+    if let Some(t) = thinking.filter(|t| *t != Thinking::Off) {
+        let model = task.model.map_or_else(|| crate::keys::dynamic_default_model(Agent::Codex, false), str::to_string);
+        // The nearest level this model has.
+        if let Some(effort) = crate::keys::thinking_capability_for(Agent::Codex, &model, false).resolve_effort(t) {
+            cmd.arg("-c").arg(format!("model_reasoning_effort={}", toml_string(&effort)));
+        }
     }
     if let Some(model) = task.model {
         cmd.args(["--model", model]);

@@ -958,6 +958,17 @@ impl AcpClient {
         )
     }
 
+    /// One request to a server that speaks the same JSON-RPC over stdio and is
+    /// not ACP, such as `codex app-server`.
+    pub(crate) fn request(&mut self, method: &str, params: Value, timeout: Duration) -> Result<Value, String> {
+        self.call_simple(method, params, timeout)?.map_err(|e| e.message)
+    }
+
+    /// A message that has no answer.
+    pub(crate) fn notify(&mut self, method: &str) -> Result<(), String> {
+        self.transport.send(&json!({ "jsonrpc": "2.0", "method": method }))
+    }
+
     /// Runs the ACP `initialize` handshake.
     pub fn initialize(&mut self, timeout: Duration) -> Result<InitializeResult, String> {
         let params = json!({
