@@ -3,9 +3,13 @@
 ## Rules
 
 - Never turn on bypass, in Waldo or for him.
-- Never click through a macOS permission window, or script one. The person does that.
+- Never click or script a macOS permission window.
 - Use your shell for Waldo work only as your permission mode allows.
-- Waldo needs no API key. A person who wants one runs `waldo key NAME -` and pastes it. Never handle it yourself.
+- Waldo needs no API key. Never handle one. A person can run `waldo key NAME -`.
+
+## Business or personal
+
+If this Mac is for work, or you cannot tell, stop first. Tell your person: "Waldo is free for personal use. Business use needs a paid license for each machine. See COMMERCIAL-LICENSE.md." Go on only after their yes. Never pay for them.
 
 ## Check first
 
@@ -18,33 +22,31 @@ claude auth status          # "loggedIn": true
 agy login --status          # or this: Signed in
 ```
 
-One login is enough. If neither works, ask the person to sign in.
+One login is enough. If neither works, ask for one.
 
 ## Install
+
+This quits and replaces a Waldo you have. Rebuilds lose both macOS grants, unless `app/sign-local.sh` ran once before the first.
 
 ```sh
 git clone https://github.com/justusewaldo/waldo && cd waldo
 make app-install            # ends with: Installed /Applications/Waldo.app
 ```
 
-Waldo opens. Ask the person to switch him on under Accessibility and Screen Recording. Then:
+Ask the person to allow Waldo under Accessibility and Screen Recording. Then:
 
 ```sh
 W=/Applications/Waldo.app/Contents/Helpers/waldo
-"$W" status                 # Waldo.app: ready
+"$W" status                 # Waldo.app: ready. Ignore its first lines
 ```
-
-Ignore its first lines. They are about your terminal.
-
-A rebuild loses both grants. `app/sign-local.sh`, run once before, keeps them.
 
 ## Give yourself Waldo
 
-`"$W" connect claude`, `agy`, or `cursor`. Then start a new session. `"$W" connect` prints the settings for other apps.
+`"$W" connect claude`, `agy`, or `cursor`. Then start a new session. `"$W" connect` prints settings for other apps.
 
 ## Undo
 
-Ask before you delete.
+Ask first.
 
 ```sh
 pkill -x Waldo
@@ -57,10 +59,12 @@ Remove `waldo` from `~/.gemini/config/mcp_config.json`, `~/.gemini/antigravity-c
 
 ## Contribute
 
+First set `WALDO_HOME` to an empty folder, or you share the person's settings.
+
 ```sh
 make app
 make test
 cargo clippy -p waldo-core -p waldo-runtime --locked -- -A clippy::all -D clippy::disallowed_methods
 ```
 
-Set `WALDO_HOME` to an empty folder before you run a build, or it shares the person's switches and records. `make live` uses the real screen. Ask first. Then read [CONTRIBUTING.md](CONTRIBUTING.md).
+`make live` uses the real screen, so ask first. Read [CONTRIBUTING.md](CONTRIBUTING.md).

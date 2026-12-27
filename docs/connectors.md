@@ -1,8 +1,16 @@
 # Add a connector or a tool
 
+The commands here use this, because `waldo` is not on your `PATH`:
+
+```sh
+W=/Applications/Waldo.app/Contents/Helpers/waldo
+```
+
 ## No code: an AI that speaks ACP
 
-List it in `~/.waldo/harnesses.json`:
+ACP is the [Agent Client Protocol](https://agentclientprotocol.com/get-started/introduction). Waldo starts your agent and calls `initialize`, `session/new`, and `session/prompt`.
+
+List it in `~/.waldo/harnesses.json`. If you set `WALDO_HOME`, the file is `$WALDO_HOME/harnesses.json`.
 
 ```json
 [{ "id": "mine", "brand": "Mine", "bin": "my-agent", "args": ["acp"], "drop_env": ["MINE_API_KEY"] }]
@@ -11,8 +19,8 @@ List it in `~/.waldo/harnesses.json`:
 Only `id` and `bin` are required. Do not reuse an id Waldo has, such as `claude`. A program on your `PATH` named `mine-acp` needs no file.
 
 ```sh
-waldo discover --refresh   # ready, or why not
-waldo use mine
+"$W" discover --refresh   # ready, or why not
+"$W" use mine
 ```
 
 When the agent asks, Waldo allows only his own tools. An agent that does not ask can use its own shell. Turn that off in its settings.
@@ -21,8 +29,8 @@ When the agent asks, Waldo allows only his own tools. An agent that does not ask
 
 In `crates/waldo-runtime/src`:
 
-1. Copy `connector/example.rs` to `connector/mine.rs`. Replace every `acme`, `Acme`, and `ACME`.
-2. In `connector.rs`, add `pub mod mine;` and put `&mine::CONNECTOR` in `ADDED`.
+1. Copy `connector/example.rs` to `connector/zorp.rs`. Replace every `acme`, `Acme`, and `ACME`. Delete the lines at the top about copying it, and the last two tests, which are not about your AI.
+2. In `connector.rs`, add `pub mod zorp;` and put `&zorp::CONNECTOR` in `ADDED`. Use an id that nothing in Waldo has. The tests use `mine`.
 3. Fill in the fields. `connector.rs` explains each one.
 
 From `example.rs`:
