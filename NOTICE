@@ -1,2 +1,18 @@
 Waldo
-Copyright 2026 Veso AI
+Copyright 2026 Versatile Technology Services Pty Ltd (ABN 92 653 713 994), trading as Veso AI
+
+The terms for Waldo 1.0.0 and later are in LICENSE and COMMERCIAL-LICENSE.md,
+at https://github.com/justusewaldo/waldo
+
+Parts of Waldo were first released under the Apache License, Version 2.0, in
+OS Control 0.1.0 and 0.2.0 and in Waldo 0.3.0 and 0.4.0, with these notices:
+
+    OS Control
+    Copyright 2026 Veso AI
+
+    Waldo
+    Copyright 2026 Veso AI
+
+Those files have been changed since. The old releases stay under the Apache
+License 2.0. Its text is in licenses/Apache-2.0.txt, and at
+https://www.apache.org/licenses/LICENSE-2.0

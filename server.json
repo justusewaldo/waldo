@@ -26,5 +26,11 @@
         "type": "stdio"
       }
     }
-  ]
+  ],
+  "_meta": {
+    "io.modelcontextprotocol.registry/publisher-provided": {
+      "license": "PolyForm-Noncommercial-1.0.0",
+      "licenseNote": "Source available. Free for personal use. Business use needs a paid license for each machine."
+    }
+  }
 }

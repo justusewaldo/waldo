@@ -6,7 +6,7 @@ default-members = ["crates/waldo"]
 [workspace.package]
 version = "1.0.0"
 edition = "2021"
-license = "Apache-2.0"
+license = "PolyForm-Noncommercial-1.0.0"
 repository = "https://github.com/justusewaldo/waldo"
 homepage = "https://justusewaldo.com"
 
