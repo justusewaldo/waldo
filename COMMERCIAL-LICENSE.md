@@ -18,7 +18,7 @@ A machine is one computer that Waldo runs on. One license covers everyone you le
 
 A virtual machine, a cloud Mac, and a build runner each count as a machine. If yours come and go, count the most that run Waldo at the same time.
 
-You can move a license to another machine at any time, for free. Stop using Waldo for business on the old one first.
+You can move a license to another machine for free, when you replace a machine or give it to someone else, but not to share one license between machines in turn. Stop using Waldo for business on the old one first.
 
 ## What you may do
 
@@ -49,7 +49,7 @@ If you ask within 30 days of your first payment, or of a renewal, we give that p
 
 When the paid time ends, business use of Waldo on that machine must stop, for every version under these terms. What you made with him stays yours. Personal use, and any other use that LICENSE allows, stays free.
 
-Waldo 0.4.0 and older are under Apache 2.0. This license does not touch them.
+Waldo 0.4.0 and older, OS Control, and the public code up to commit `8fbad50` are under Apache 2.0. This license does not touch them.
 
 ## It runs on trust
 
@@ -61,11 +61,11 @@ If a payment fails, or you break these terms, we write to you first. You then ha
 
 ## Try it first
 
-A business may try Waldo for free for 30 days. The days start with its first use, and count once for the whole business. The rest of these terms apply during the trial.
+A business may try Waldo for free for 30 days, on any number of machines. During the trial, "you" includes that business, and its machines count as paid for. It accepts these terms when it starts the trial. The days start with its first use, and count once for the whole business.
 
 ## Helping Waldo
 
-You need no paid license to build, change, or test Waldo in order to send us a change or a security report. This holds at a company too.
+Any person or company may build, change, and test Waldo in order to send us a change or a security report, with no paid license.
 
 ## Support
 
@@ -87,4 +87,4 @@ The law of New South Wales, Australia, applies.
 
 You may pass your licenses on only to someone who takes over your business.
 
-Write to info@justusewaldo.com.
+Write to info@veso.ai.

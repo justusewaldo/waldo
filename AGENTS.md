@@ -9,7 +9,7 @@
 
 ## Business or personal
 
-If this Mac is for work, or you cannot tell, stop first. Tell your person: "Waldo is free for personal use. Business use needs a paid license for each machine. See COMMERCIAL-LICENSE.md." Go on only after their yes. Never pay for them.
+If this Mac is for work, or you cannot tell, stop first. Tell your person: "Waldo is free for personal use, and for the noncommercial groups in LICENSE. Business use needs a paid license for each machine, after a 30 day free trial. See COMMERCIAL-LICENSE.md." Go on only after their yes. Never pay for them.
 
 ## Check first
 

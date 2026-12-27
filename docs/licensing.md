@@ -12,7 +12,7 @@ This guide explains the terms in plain words. It is not legal advice, and it cha
 
 **A machine** is one computer that Waldo runs on. A virtual machine or a cloud Mac counts as one too. It does not matter how many people share it.
 
-LICENSE also lets some groups use Waldo for free for all their work: charities, schools and universities, public research, public safety and health bodies, environmental groups, and government.
+LICENSE allows any noncommercial purpose for free. It also lets some groups use Waldo for free for all their work: charities, schools and universities, public research, public safety and health bodies, environmental groups, and government.
 
 ## Examples
 
@@ -31,7 +31,7 @@ LICENSE also lets some groups use Waldo for free for all their work: charities, 
 | A company developer who sends us a change | Nothing for that work |
 | Someone who sells a product with Waldo inside | A separate agreement. Write to us |
 
-Not sure? Ask info@justusewaldo.com.
+Not sure? Ask info@veso.ai.
 
 When a paid license ends, business use on that machine ends too. Personal use stays free. Nothing locks.
 
