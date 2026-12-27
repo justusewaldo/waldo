@@ -95,7 +95,7 @@ fn status() {
     if waldo_runtime::trace::enabled() {
         println!("Traces:            ON, in each run's folder. `waldo traces`, `waldo usage`");
     } else {
-        println!("Traces:            off. No screenshots are kept. `waldo traces on` records every run in full.");
+        println!("Traces:            off. Waldo keeps no screenshots. `waldo traces on` records every run in full.");
     }
     if harness::stored_key(Agent::Gemini).is_some() {
         println!("Your Gemini key:   {}, by Waldo's own count. `waldo budget`", spend::load().line());

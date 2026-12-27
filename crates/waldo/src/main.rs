@@ -78,7 +78,7 @@ waldo: hands for every AI on this Mac
   waldo windows             List the windows on screen with their ids.
 
 Records: what Waldo has done lives in ~/.waldo, one folder per session, run, and workflow.
-Screenshots are kept only after `waldo traces on`.
+Waldo keeps screenshots only after `waldo traces on`.
 
 To stop Waldo: press esc or Pause, then Stop, or run `waldo stop`. With `waldo edge on`
 or `waldo corner on`, pushing the pointer into the right edge or the top-left corner stops him too.";
