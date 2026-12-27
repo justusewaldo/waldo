@@ -293,6 +293,9 @@ pub struct Act {
     pub app_bundle: String,
     pub window: String,
     pub url: String,
+    /// The address of the part of the page that holds the target, when that
+    /// part comes from somewhere else, such as a card form inside a shop.
+    pub frame: String,
     /// For a click: the target and what encloses it. For Return and Space:
     /// what they press, which is the control with the focus, the default button
     /// of the window, or the button of the form around the field.
@@ -751,6 +754,27 @@ pub fn admit(policy: &Policy, act: &Act, decide: impl FnOnce(Hit) -> Result<(), 
     Ok(Ticket { _sealed: () })
 }
 
+/// What an act gets when the screen changed between the check and the click.
+pub const IT_MOVED: &str = "The screen changed before this was done, and something else is there now. Nothing was done. \
+Call see, and look again before you act.";
+
+/// Whether an act may still go ahead, from the facts read again just before it.
+/// `now` may be a part of the same thing, such as the text inside a button.
+/// After a yes, any change stops it: the yes was for what the person saw. With
+/// no hard stop, a label may change, as a clock does, but not into one.
+pub fn still_holds(policy: &Policy, before: &Act, now: &Act) -> Result<(), String> {
+    let same = before.app_bundle == now.app_bundle
+        && before.app_name == now.app_name
+        && before.url == now.url
+        && before.frame == now.frame
+        && (before.labels.iter().any(|b| now.labels.iter().any(|n| n.label == b.label)) || (before.labels.is_empty() && now.labels.is_empty()));
+    match evaluate(policy, now) {
+        _ if evaluate(policy, before).is_some() && !same => Err(IT_MOVED.into()),
+        Some(hit) if evaluate(policy, before).is_none_or(|b| b.gate != hit.gate || (hit.place.is_none() && b.place.is_some())) => Err(IT_MOVED.into()),
+        _ => Ok(()),
+    }
+}
+
 pub fn evaluate(policy: &Policy, act: &Act) -> Option<Hit> {
     // Looking is never gated.
     if act.verb == "scroll" {
@@ -758,7 +782,7 @@ pub fn evaluate(policy: &Policy, act: &Act) -> Option<Hit> {
     }
     let chord = act.chord.as_deref().map(plain_chord);
     let bundle = act.app_bundle.as_str();
-    let place_text = format!("{} {}", act.url, act.window).to_lowercase();
+    let place_text = format!("{} {} {}", act.url, act.frame, act.window).to_lowercase();
 
     // 1. Typing into a password field, one key at a time or all at once.
     let types = act.verb == "type" || chord.as_deref().is_some_and(enters_text);
@@ -874,7 +898,7 @@ pub fn evaluate(policy: &Policy, act: &Act) -> Option<Hit> {
         }
         if let Some(p) = rules.places.iter().map(|p| p.to_lowercase()).find(|p| place_text.contains(p)) {
             // A rule such as /checkout fits many sites. The yes is for this one.
-            let host = host_of(&act.url);
+            let host = host_of(if act.frame.to_lowercase().contains(&p) { &act.frame } else { &act.url });
             let (place, at) = if host.is_empty() || host.contains(&p) { (p.clone(), String::new()) } else { (host, format!(" ({p})")) };
             return Some(Hit { gate, why: format!("the page is on {place}{at}{unknown}"), place: covers(place), rule: Rule::Other });
         }
@@ -1235,6 +1259,33 @@ mod tests {
         assert!(!refused(&glove));
         glove.labels = control("Waldo (Bypass permissions on)");
         assert!(refused(&glove));
+    }
+
+    #[test]
+    fn a_button_that_moved_under_the_pointer_is_not_clicked() {
+        let policy = Policy::default();
+        let on = |label: &str, url: &str| Act { url: url.into(), app_bundle: "com.apple.Safari".into(), ..click(label) };
+        let (shop, other) = ("https://shop.example/", "https://other.example/");
+        assert!(still_holds(&policy, &on("Next", shop), &on("Next", shop)).is_ok());
+        assert!(still_holds(&policy, &on("12:01", shop), &on("12:02", shop)).is_ok(), "a clock is no hard stop");
+        assert!(still_holds(&policy, &on("Next", shop), &on("Buy now", shop)).is_err());
+        assert!(still_holds(&policy, &on("Pay $5", shop), &on("Pay $5", shop)).is_ok());
+        assert!(still_holds(&policy, &on("Pay $5", shop), &on("Pay $500", shop)).is_err(), "the yes was for $5");
+        assert!(still_holds(&policy, &on("Pay $5", shop), &on("Next", shop)).is_err());
+        assert!(still_holds(&policy, &on("Pay $5", shop), &on("Pay $5", other)).is_err());
+        let bank = "https://www.commbank.com.au/";
+        assert!(still_holds(&policy, &on("Accounts", bank), &on("Transfer", bank)).is_err(), "a ten minute yes covers no transfer");
+        // The text inside a button, and the button itself.
+        let mut inside = on("Pay $5", shop);
+        inside.labels.insert(0, Labeled { label: "icon".into(), control: true });
+        assert!(still_holds(&policy, &on("Pay $5", shop), &inside).is_ok());
+    }
+
+    #[test]
+    fn a_card_form_inside_a_shop_is_judged_by_its_own_address() {
+        let act = Act { verb: "type".into(), url: "https://shop.example/cart".into(), frame: "https://checkout.stripe.com/pay".into(), ..Default::default() };
+        let hit = evaluate(&Policy::default(), &act).unwrap();
+        assert_eq!((hit.gate, hit.place.as_deref()), (Gate::Money, Some("checkout.stripe.com")));
     }
 
     #[test]

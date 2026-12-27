@@ -155,6 +155,18 @@ struct Typing {
     fast: bool,
 }
 
+/// The labels of the control a click here would press. None for a field,
+/// where a click only puts the caret.
+fn pressed_labels(el: &Element) -> Vec<Labeled> {
+    if gate::takes_text(&el.describe().short) {
+        return Vec::new();
+    }
+    match ax::label_chain(el) {
+        (chain, true) => chain.into_iter().map(|label| Labeled { label, control: true }).collect(),
+        _ => Vec::new(),
+    }
+}
+
 /// The facts about an `app open`.
 fn open_act(name: Option<&str>, target: Option<&str>) -> Act {
     let (name, target) = (name.unwrap_or(""), target.unwrap_or(""));
@@ -216,6 +228,8 @@ pub struct Executor {
     max_edge: f64,
     hide_text: bool,
     aimed: bool,
+    /// The last act through the gate waited for the person.
+    asked: bool,
     exhaust: Exhaust,
     domains: HashMap<i32, String>,
     hooks: Box<dyn Hooks>,
@@ -336,6 +350,7 @@ impl Executor {
             max_edge,
             hide_text: false,
             aimed: false,
+            asked: false,
             exhaust: Exhaust::load(),
             domains: HashMap::new(),
             hooks,
@@ -567,11 +582,17 @@ impl Executor {
     /// Window title and web address of an app, for the gate rules.
     fn context(&mut self, app: &AppInfo) -> (String, String) {
         let app_el = self.app_element(app);
-        let Some(win) = ax::focus_window(&app_el) else { return (String::new(), String::new()) };
+        match ax::focus_window(&app_el) {
+            Some(win) => self.context_of(app, &win),
+            None => (String::new(), String::new()),
+        }
+    }
+
+    fn context_of(&mut self, app: &AppInfo, win: &Element) -> (String, String) {
         let title = win.text("AXTitle").unwrap_or_default();
         let mut url = win.text("AXDocument").filter(|d| d.contains("://")).unwrap_or_default();
         if (url.is_empty() || url.starts_with("file:")) && is_browser(&app.bundle) {
-            if let Some(u) = ax::find_url(&win, 400) {
+            if let Some(u) = ax::find_url(win, 400) {
                 url = u;
             }
         }
@@ -599,7 +620,10 @@ impl Executor {
         if focus.waldo {
             return Err(gate::WALDO_IS_OFF_LIMITS.into());
         }
-        let mut act = self.act(verb, app);
+        let mut act = match &focus.el {
+            Some(el) => self.act_on(verb, app, el),
+            None => self.act(verb, app),
+        };
         act.focus_role = focus.short.clone();
         act.focus_terminal = focus.terminal;
         act.editing = focus.editing;
@@ -636,6 +660,70 @@ impl Executor {
         self.policy.as_ref().ok().and_then(|p| gate::evaluate(p, act))
     }
 
+    /// The same, for an act on one element: the window and the page are the
+    /// ones that hold it, not the ones in front.
+    fn act_on(&mut self, verb: &str, app: &AppInfo, el: &Element) -> Act {
+        let mut act = match el.element("AXWindow") {
+            Some(win) => {
+                let (window, url) = self.context_of(app, &win);
+                Act { verb: verb.into(), app_name: app.name.clone(), app_bundle: app.bundle.clone(), window, url, ..Default::default() }
+            }
+            None => self.act(verb, app),
+        };
+        // An address can come back with another fragment for the same page.
+        let page = |u: &str| u.split(['?', '#']).next().unwrap_or("").trim_end_matches('/').to_string();
+        if let Some(part) = ax::page_url(el).filter(|u| page(u) != page(&act.url)) {
+            if act.url.is_empty() {
+                act.url = part;
+            } else {
+                act.frame = part;
+            }
+        }
+        act
+    }
+
+    /// A click on an element, with every label that says what it does.
+    fn click_act(&mut self, app: &AppInfo, el: &Element, own: &str, actionable: bool, button: Button) -> Act {
+        let mut act = self.act_on("click", app, el);
+        // A middle click pastes in a terminal.
+        if button == Button::Middle {
+            act.labels.push(Labeled { label: "Paste".into(), control: true });
+        }
+        let (chain, in_control) = ax::label_chain(el);
+        let control = in_control || actionable;
+        act.unlabelled = control && chain.is_empty() && own.is_empty();
+        act.labels.extend(chain.into_iter().map(|label| Labeled { label, control }));
+        if !own.is_empty() {
+            act.labels.push(Labeled { label: own.into(), control });
+        }
+        act
+    }
+
+    /// A click that puts the focus on what is at a point. On a button it is a
+    /// click like any other, so its labels count.
+    fn focus_act(&mut self, app: &AppInfo, hit: Option<&Element>) -> Act {
+        let Some(h) = hit else { return self.act("focus", app) };
+        let mut act = self.act_on("focus", app, h);
+        act.labels = pressed_labels(h);
+        act
+    }
+
+    /// Looks again at a point right before the pointer goes down there.
+    fn still_there(&mut self, before: &Act, x: f64, y: f64, button: Button) -> Result<(), String> {
+        if waldo_at(x, y) {
+            return Err(gate::WALDO_IS_OFF_LIMITS.into());
+        }
+        let Some(hit) = Element::at_point(x, y) else {
+            // Some apps draw what the accessibility API cannot see. A yes was
+            // for something that could be named, so that has to be there still.
+            return if before.labels.is_empty() || !self.would_stop(before) { Ok(()) } else { Err(gate::IT_MOVED.into()) };
+        };
+        let Some(app) = hit.pid().and_then(apps::resolve).or_else(apps::frontmost) else { return Err(gate::IT_MOVED.into()) };
+        let now = self.click_act(&app, &hit, "", false, button);
+        let policy = self.policy.as_ref().map_err(|e| e.clone())?;
+        gate::still_holds(policy, before, &now)
+    }
+
     /// Stops for the person when a hard stop applies. `what` is one plain
     /// sentence that says what is about to happen. In bypass permissions mode
     /// the gate still logs the hit and lets the act through without asking.
@@ -646,6 +734,7 @@ impl Executor {
     /// The gate for one part of a longer act. `okay` holds what the person has
     /// said yes to in this call, so one call never asks the same thing twice.
     fn pass_once(&mut self, act: &Act, what: &str, shown: &str, okay: &mut Vec<Hit>) -> Result<Ticket, String> {
+        self.asked = false;
         let hit = self.hit(act);
         if hit.as_ref().is_some_and(|h| okay.contains(h)) {
             let policy = self.policy.as_ref().map_err(|e| e.clone())?;
@@ -658,6 +747,8 @@ impl Executor {
 
     /// `shown` is the text for a terminal. The person sees it. No file keeps it.
     fn pass_gate_showing(&mut self, act: &Act, what: &str, shown: &str) -> Result<Ticket, String> {
+        self.asked = false;
+        let asked = &mut self.asked;
         let policy = self.policy.as_ref().map_err(|e| e.clone())?;
         let passes = &mut self.passes;
         let windows = &mut self.windows;
@@ -690,14 +781,21 @@ impl Executor {
                     return Ok(());
                 }
             }
-            let mut summary = format!("{what}\n\nApp: {}", act.app_name);
-            if !act.window.is_empty() {
+            *asked = true;
+            // What is about to happen, where, and why it stops. No more: a
+            // person who has to read a page says yes to everything.
+            let mut summary = format!("{what}\n");
+            if !act.app_name.is_empty() {
+                summary.push_str(&format!("\nApp: {}", act.app_name));
+            }
+            if !act.frame.is_empty() {
+                summary.push_str(&format!("\nPage: {}, inside {}", ax::clean(&act.frame, 100), gate::host_of(&act.url)));
+            } else if !act.url.is_empty() {
+                summary.push_str(&format!("\nPage: {}", ax::clean(&act.url, 100)));
+            } else if !act.window.is_empty() {
                 summary.push_str(&format!("\nWindow: {}", ax::clean(&act.window, 80)));
             }
-            if !act.url.is_empty() {
-                summary.push_str(&format!("\nPage: {}", ax::clean(&act.url, 100)));
-            }
-            summary.push_str(&format!("\nWhy this stops: {}.", hit.why));
+            summary.push_str(&format!("\nWhy: {}.", hit.why));
             match gate::ask_showing(hit.gate, &summary, shown, hit.place.as_deref(), timeout, hooks) {
                 Answer::Once => Ok(()),
                 Answer::Minutes(m) => {
@@ -1183,20 +1281,16 @@ impl Executor {
                         }
                     }
                 }
-                let mut act = self.act("click", &app);
-                // A middle click pastes in a terminal.
-                if button == Button::Middle {
-                    act.labels.push(Labeled { label: "Paste".into(), control: true });
-                }
-                let (chain, in_control) = ax::label_chain(&el);
-                act.unlabelled = (in_control || actionable) && chain.is_empty() && label.is_empty();
-                act.labels.extend(chain.into_iter().map(|l| Labeled { label: l, control: in_control || actionable }));
-                if !label.is_empty() {
-                    act.labels.push(Labeled { label: label.clone(), control: actionable || in_control });
-                }
+                let act = self.click_act(&app, &el, &label, actionable, button);
                 let what = Self::describe_target(&short, &label);
                 let gated = self.would_stop(&act);
                 let t = self.pass_gate(&act, &format!("Click {what}."))?;
+                if self.asked {
+                    // The question can wait two minutes. The label is read
+                    // again, without the one from the last look.
+                    let now = self.click_act(&app, &el, "", actionable, button);
+                    gate::still_holds(self.policy.as_ref().map_err(|e| e.clone())?, &act, &now)?;
+                }
                 self.aim(
                     ActionHint::new(ActionKind::Press, format!("Pressing {what}"))
                         .on(on_screen(el.frame())),
@@ -1243,6 +1337,11 @@ impl Executor {
                     }
                 }
                 let before = self.digest(&app, Some(&el));
+                // Up to half a second has gone by since the check.
+                if el.frame().is_none_or(|f| !f.contains(x, y)) {
+                    return Err(gate::IT_MOVED.into());
+                }
+                self.still_there(&act, x, y, button)?;
                 input::click(&t, x, y, button, count, flags);
                 let note = self.change_note(&app, Some(&el), before);
                 if note.starts_with("Verified") {
@@ -1273,20 +1372,25 @@ impl Executor {
                 if waldo_at(x, y) {
                     return Err(gate::WALDO_IS_OFF_LIMITS.into());
                 }
-                let mut act = self.act("click", &app);
-                if button == Button::Middle {
-                    act.labels.push(Labeled { label: "Paste".into(), control: true });
-                }
-                let mut what = "a point".to_string();
-                if let Some(h) = &hit {
-                    let (chain, in_control) = ax::label_chain(h);
-                    let d = h.describe();
-                    what = Self::describe_target(&d.short, chain.first().map(String::as_str).unwrap_or(""));
-                    act.unlabelled = in_control && chain.is_empty();
-                    act.labels.extend(chain.into_iter().map(|l| Labeled { label: l, control: in_control }));
-                }
+                let (act, what) = match &hit {
+                    Some(h) => {
+                        let (chain, _) = ax::label_chain(h);
+                        let what = Self::describe_target(&h.describe().short, chain.first().map(String::as_str).unwrap_or(""));
+                        (self.click_act(&app, h, "", false, button), what)
+                    }
+                    None => {
+                        let mut act = self.act("click", &app);
+                        if button == Button::Middle {
+                            act.labels.push(Labeled { label: "Paste".into(), control: true });
+                        }
+                        (act, "a point".to_string())
+                    }
+                };
                 let gated = self.would_stop(&act);
                 let t = self.pass_gate(&act, &format!("Click {what}."))?;
+                if self.asked {
+                    self.still_there(&act, x, y, button)?;
+                }
                 self.aim(ActionHint::new(ActionKind::Press, format!("Pressing {what}")).at(x, y))?;
 
                 // Point, then press: when the control under the point can be
@@ -1316,6 +1420,7 @@ impl Executor {
                     }
                 }
                 let before = self.digest(&app, hit.as_ref());
+                self.still_there(&act, x, y, button)?;
                 input::click(&t, x, y, button, count, flags);
                 let note = self.change_note(&app, hit.as_ref(), before);
                 done(format!("{fallback}Clicked {what} in {} with the mouse. {note}", app.name))
@@ -1381,11 +1486,7 @@ impl Executor {
             if waldo_at(x, y) {
                 return Err(gate::WALDO_IS_OFF_LIMITS.into());
             }
-            // This clicks, so on a button it is a click like any other.
-            let mut act = self.act("focus", &app);
-            if let Some((chain, true)) = hit.as_ref().filter(|h| !gate::takes_text(&h.describe().short)).map(ax::label_chain) {
-                act.labels = chain.into_iter().map(|label| Labeled { label, control: true }).collect();
-            }
+            let act = self.focus_act(&app, hit.as_ref());
             let ft = self.pass_gate(&act, "Click at that point to type there.")?;
             self.aim(
                 ActionHint::new(ActionKind::Type, format!("Typing {chars} characters"))
@@ -1394,6 +1495,10 @@ impl Executor {
             )?;
             aimed = true;
             let _ = self.bring_front(&ft, &app);
+            let there = Element::at_point(x, y);
+            let under = there.as_ref().and_then(|h| h.pid()).and_then(apps::resolve).unwrap_or_else(|| app.clone());
+            let now = self.focus_act(&under, there.as_ref());
+            gate::still_holds(self.policy.as_ref().map_err(|e| e.clone())?, &act, &now)?;
             input::click(&ft, x, y, Button::Left, 1, 0);
             sleep(Duration::from_millis(80));
             point_app = Some(app);
@@ -1418,7 +1523,7 @@ impl Executor {
                 return Err("set needs an id or a label".into());
             };
             let app = apps::resolve(*pid).ok_or("the app of that element is gone. Call see again.")?;
-            let mut act = self.act("type", &app);
+            let mut act = self.act_on("type", &app, el);
             act.focus_role = short.clone();
             act.focus_terminal = says_terminal(&app, el, label);
             self.hide_text |= short == "securefield" || act.focus_terminal;
@@ -1455,7 +1560,7 @@ impl Executor {
         if let Some(Target::Node { el, pid, short, label, .. }) = &target {
             let app = apps::resolve(*pid).ok_or("the app of that element is gone. Call see again.")?;
             let what = Self::describe_target(short, label);
-            let mut act = self.act("focus", &app);
+            let mut act = self.act_on("focus", &app, el);
             act.labels = vec![Labeled { label: label.clone(), control: ax::is_control(short) && !gate::takes_text(short) }];
             let ft = self.pass_gate(&act, &format!("Put the focus on {what}."))?;
             if !aimed {
@@ -1467,6 +1572,7 @@ impl Executor {
                 aimed = true;
             }
             self.bring_front(&ft, &app)?;
+            let policy = self.policy.as_ref().map_err(|e| e.clone())?;
             let ways: Vec<Way> = vec![
                 ("accessibility focus", Duration::from_millis(250), Box::new(|| el.set_flag(&ft, "AXFocused", true))),
                 (
@@ -1474,6 +1580,10 @@ impl Executor {
                     Duration::from_millis(400),
                     Box::new(|| {
                         let (x, y) = el.frame().ok_or("the element is gone")?.center();
+                        // A page can slide a button over the field.
+                        let mut now = act.clone();
+                        now.labels.extend(Element::at_point(x, y).as_ref().map(pressed_labels).unwrap_or_default());
+                        gate::still_holds(policy, &act, &now)?;
                         input::click(&ft, x, y, Button::Left, 1, 0);
                         Ok(())
                     }),
@@ -1537,8 +1647,18 @@ impl Executor {
         let t = self.pass_once(&act, &format!("Type {chars} characters into {field}{and_return}."), &shown, &mut okay)?;
         okay.extend(both);
         // A no to Return is a no to all of it, so this comes before any key.
+        let mut asked = self.asked;
         if let Some(r) = &ret {
             self.pass_once(r, &format!("Press Return in {field}."), "return", &mut okay)?;
+            asked |= self.asked;
+        }
+        if asked {
+            // The person may have clicked elsewhere, or the page moved on.
+            let now = focus_in(&front);
+            let same_page = self.keyed("type", &front, &now)?.url == act.url;
+            if apps::front_is(front.pid) != Seen::Yes(()) || !now.same(&focus) || !same_page {
+                return Err(gate::IT_MOVED.into());
+            }
         }
 
         if !aimed {
@@ -1661,6 +1781,9 @@ impl Executor {
             let left = run.total.saturating_sub(run.typed);
             let what = format!("Type the next {left} characters, starting in {}.", now.name());
             run.t = self.pass_once(&act, &what, &legible(piece), &mut run.okay)?;
+            if self.asked && !focus_in(&run.front).same(&now) {
+                return Err(gate::IT_MOVED.into());
+            }
             run.at = now;
         }
         self.hide_text |= run.at.secret();
@@ -1688,6 +1811,9 @@ impl Executor {
         let focus = focus_in(&run.front);
         let act = self.chord_act(&run.front, &focus, "return")?;
         let t = self.pass_once(&act, &format!("Press Return in {}.", focus.name()), "return", &mut run.okay)?;
+        if self.asked && !focus_in(&run.front).same(&focus) {
+            return Err(gate::IT_MOVED.into());
+        }
         input::press(&t, &input::parse_chord("return")?);
         Ok(())
     }
@@ -1748,6 +1874,13 @@ impl Executor {
                     _ => format!("Press {}.", chord.name),
                 };
                 let t = self.pass_once(&act, &what, &all, &mut okay)?;
+                if self.asked {
+                    let now = focus_in(&front);
+                    let again = self.chord_act(&front, &now, &chord.name)?;
+                    if !now.same(&focus) || again.url != act.url || again.labels.first().map(|l| &l.label) != act.labels.first().map(|l| &l.label) {
+                        return Err(gate::IT_MOVED.into());
+                    }
+                }
                 okay.retain(|h| h.rule != Rule::Other);
                 if pressed == 0 {
                     self.aim(ActionHint::new(ActionKind::Key, format!("Pressing {quiet}")))?;
@@ -1847,7 +1980,11 @@ impl Executor {
         if waldo_at(a.0, a.1) || waldo_at(z.0, z.1) {
             return Err(gate::WALDO_IS_OFF_LIMITS.into());
         }
-        let t = self.pass_gate(&act, "Drag an item and drop it.")?;
+        let onto = act.drop_labels.first().map(|l| format!(" on {}", quote(l))).unwrap_or_default();
+        let t = self.pass_gate(&act, &format!("Drag an item and drop it{onto}."))?;
+        if self.asked && Element::at_point(z.0, z.1).map(|h| ax::label_chain(&h).0).unwrap_or_default() != act.drop_labels {
+            return Err(gate::IT_MOVED.into());
+        }
         self.aim(
             ActionHint::new(ActionKind::Drag, format!("Dragging in {}", app.name))
                 .at(a.0, a.1)
