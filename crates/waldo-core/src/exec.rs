@@ -1285,16 +1285,14 @@ impl Executor {
                 let what = Self::describe_target(&short, &label);
                 let gated = self.would_stop(&act);
                 let t = self.pass_gate(&act, &format!("Click {what}."))?;
-                if self.asked {
-                    // The question can wait two minutes. The label is read
-                    // again, without the one from the last look.
-                    let now = self.click_act(&app, &el, "", actionable, button);
-                    gate::still_holds(self.policy.as_ref().map_err(|e| e.clone())?, &act, &now)?;
-                }
                 self.aim(
                     ActionHint::new(ActionKind::Press, format!("Pressing {what}"))
                         .on(on_screen(el.frame())),
                 )?;
+                // The question can wait two minutes, and the hand takes a
+                // moment to get there. The label is read again, fresh.
+                let now = self.click_act(&app, &el, &ax::name_of(&el), actionable, button);
+                gate::still_holds(self.policy.as_ref().map_err(|e| e.clone())?, &act, &now)?;
 
                 // Press through accessibility first. If the press changes
                 // nothing, click with the pointer in this same call, unless the
@@ -1388,10 +1386,8 @@ impl Executor {
                 };
                 let gated = self.would_stop(&act);
                 let t = self.pass_gate(&act, &format!("Click {what}."))?;
-                if self.asked {
-                    self.still_there(&act, x, y, button)?;
-                }
                 self.aim(ActionHint::new(ActionKind::Press, format!("Pressing {what}")).at(x, y))?;
+                self.still_there(&act, x, y, button)?;
 
                 // Point, then press: when the control under the point can be
                 // pressed through accessibility, press it. The pointer stays
@@ -1631,10 +1627,10 @@ impl Executor {
         let act = self.keyed("type", &front, &focus)?;
         let ret = if enter || text.contains('\n') { Some(self.chord_act(&front, &focus, "return")?) } else { None };
 
-        // In a browser's address bar, the text and Return go to an address. The
-        // address bar is a field that is not inside the page.
+        // Text for a browser's address bar is an address. The address bar is a
+        // field that is not inside the page. Return can come later, by itself.
         let mut act = act;
-        if enter && is_browser(&front.bundle) && focused.as_ref().is_some_and(|f| !ax::in_page(f)) {
+        if is_browser(&front.bundle) && focused.as_ref().is_some_and(|f| !ax::in_page(f)) {
             act.target = gate::typed_address(&text);
         }
 

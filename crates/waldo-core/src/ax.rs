@@ -715,10 +715,13 @@ pub fn label_chain(el: &Element) -> (Vec<String>, bool) {
     for _ in 0..5 {
         let Some(e) = cur else { break };
         let d = e.describe();
-        if !d.label.is_empty() && !labels.contains(&d.label) {
-            labels.push(d.label.clone());
+        let control = is_control(d.short.as_str());
+        // A web button often keeps its words in a child, beside the point.
+        let label = if control && d.label.is_empty() && labels.is_empty() { name_of(&e) } else { d.label };
+        if !label.is_empty() && !labels.contains(&label) {
+            labels.push(label);
         }
-        if is_control(d.short.as_str()) {
+        if control {
             return (labels, true);
         }
         cur = e.element("AXParent");
