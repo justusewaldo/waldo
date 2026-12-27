@@ -61,7 +61,9 @@ impl Gate {
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct Rules {
     /// Words on the thing clicked, or on the default button when Return is
-    /// pressed. A rule matches whole words in order.
+    /// pressed. A rule matches whole words in order. One that starts with `=`
+    /// matches only when it is the whole label, for words that are harmless
+    /// inside a longer one, such as Order in "Order history".
     pub labels: Vec<String>,
     /// Key presses. `cmd+shift+d@com.apple.mail` limits one to an app.
     pub chords: Vec<String>,
@@ -153,7 +155,10 @@ impl Default for Policy {
                     "send payment", "transfer", "make payment", "make a payment", "checkout",
                     "check out", "subscribe", "start subscription", "upgrade now", "upgrade plan",
                     "donate", "withdraw", "deposit", "place bid", "confirm bid", "place trade",
-                    "confirm trade", "sell", "swap", "top up", "add funds",
+                    "confirm trade", "sell", "swap", "top up", "add funds", "book now", "=book",
+                    "reserve now", "=reserve", "=order", "=confirm", "continue to payment",
+                    "proceed to payment", "go to payment", "=authorize", "=authorise",
+                    "authorize payment", "authorise payment",
                 ]),
                 chords: vec![],
                 apps: strings(&["com.apple.Passbook"]),
@@ -209,7 +214,7 @@ impl Default for Policy {
                     "overwrite", "replace", "shut down", "restart", "log out", "sign out",
                     "turn off filevault", "turn off find my", "clear history",
                     "clear browsing data", "clear data", "clear all", "wipe", "terminate",
-                    "cancel subscription", "cancel plan",
+                    "cancel subscription", "cancel plan", "=trash", "=bin",
                 ]),
                 chords: strings(&[
                     "cmd+delete@com.apple.finder", "cmd+shift+delete", "cmd+alt+shift+delete",
@@ -281,6 +286,9 @@ pub struct Act {
     /// For a click: the target and what encloses it. For Return: the
     /// default button of the window.
     pub labels: Vec<Labeled>,
+    /// For a click: the target is a control that says nothing about itself,
+    /// such as an icon with no name.
+    pub unlabelled: bool,
     /// For a drag: labels at the place the drop lands.
     pub drop_labels: Vec<String>,
     /// Canonical chord name, such as `shift+cmd+d`.
@@ -298,34 +306,98 @@ pub struct Hit {
     pub place: Option<String>,
 }
 
-/// Lowercase words, with punctuation dropped. `Don’t Save…` gives
-/// `["don't", "save"]`.
+/// Characters that take no room on screen: soft hyphens, joiners, direction
+/// marks, and accents drawn over the letter before them. A page can put one
+/// inside "Pay" and nobody would see it.
+fn unseen(c: char) -> bool {
+    matches!(c,
+        '\u{AD}' | '\u{300}'..='\u{36F}' | '\u{61C}' | '\u{115F}' | '\u{1160}' | '\u{180B}'..='\u{180F}'
+        | '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{206F}' | '\u{3164}'
+        | '\u{FE00}'..='\u{FE0F}' | '\u{FEFF}' | '\u{FFA0}' | '\u{E0000}'..='\u{E0FFF}')
+}
+
+/// The plain letter behind a styled one: full width, mathematical, or circled.
+fn unstyled(c: char) -> char {
+    let letter = |n: u32| char::from(if n < 26 { b'A' + n as u8 } else { b'a' + (n - 26) as u8 });
+    match c {
+        '\u{FF01}'..='\u{FF5E}' => char::from_u32(c as u32 - 0xFEE0).unwrap_or(c),
+        '\u{1D400}'..='\u{1D6A3}' => letter((c as u32 - 0x1D400) % 52),
+        '\u{24B6}'..='\u{24E9}' => letter(c as u32 - 0x24B6),
+        _ => c,
+    }
+}
+
+/// The Latin letter a Cyrillic, Greek, or Armenian one looks like.
+fn latin(c: char) -> char {
+    match c {
+        'а' | 'α' | 'ɑ' => 'a',
+        'в' | 'β' => 'b',
+        'с' | 'ϲ' => 'c',
+        'ԁ' => 'd',
+        'е' | 'ё' | 'ε' => 'e',
+        'ɡ' | 'ց' => 'g',
+        'һ' | 'н' => 'h',
+        'і' | 'ι' | 'ı' => 'i',
+        'ј' => 'j',
+        'к' | 'κ' => 'k',
+        'ӏ' => 'l',
+        'м' | 'μ' => 'm',
+        'п' | 'η' | 'ո' => 'n',
+        'о' | 'ο' | 'օ' => 'o',
+        'р' | 'ρ' => 'p',
+        'ԛ' => 'q',
+        'ѕ' => 's',
+        'т' | 'τ' => 't',
+        'υ' | 'ս' => 'u',
+        'ν' => 'v',
+        'ԝ' => 'w',
+        'х' | 'χ' => 'x',
+        'у' | 'γ' | 'ү' => 'y',
+        'ζ' => 'z',
+        other => other,
+    }
+}
+
+/// Lowercase words, as a person would read them, with punctuation dropped.
+/// `Don’t Save…` gives `["don't", "save"]`. A word that is all Latin once its
+/// look-alike letters are swapped is read as that word.
 pub fn words(s: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut cur = String::new();
-    for ch in s.chars() {
+    let mut end = |cur: &mut String| {
+        if !cur.is_empty() {
+            let word = std::mem::take(cur);
+            let folded: String = word.chars().map(latin).collect();
+            out.push(if folded.is_ascii() { folded } else { word });
+        }
+    };
+    for ch in s.chars().filter(|c| !unseen(*c)).map(unstyled) {
         let ch = if ch == '’' { '\'' } else { ch };
         if ch.is_alphanumeric() || ch == '\'' {
             cur.extend(ch.to_lowercase());
-        } else if !cur.is_empty() {
-            out.push(std::mem::take(&mut cur));
+        } else {
+            end(&mut cur);
         }
     }
-    if !cur.is_empty() {
-        out.push(cur);
-    }
+    end(&mut cur);
     out
 }
 
 /// True when the words of `phrase` appear in `label` in order, as whole
-/// words. Long labels are prose, not buttons, and never match.
+/// words. A label over twelve words is most likely prose, such as a message in
+/// a list, so there the phrase has to open or close it: "Pay $42 now and agree
+/// to the terms ..." still counts.
 pub fn label_matches(label: &str, phrase: &str) -> bool {
     let l = words(label);
     let p = words(phrase);
-    if p.is_empty() || l.is_empty() || l.len() > 12 {
+    if p.is_empty() || l.len() < p.len() {
         return false;
     }
-    l.windows(p.len()).any(|w| w == p.as_slice())
+    if phrase.starts_with('=') {
+        return l == p;
+    }
+    let last = l.len() - p.len();
+    l.windows(p.len()).enumerate().any(|(i, w)| w == p.as_slice() && (l.len() <= 12 || i < 2 || i == last))
 }
 
 fn canonical_chord(s: &str) -> Option<String> {
@@ -440,18 +512,21 @@ pub fn evaluate(policy: &Policy, act: &Act) -> Option<Hit> {
         }
     }
 
-    // 5. Where the action happens.
+    // 5. Where the action happens. One yes covers a few minutes there, but not
+    // a control with no name: nothing says what it does, so it asks each time.
+    let covers = |place: String| (!act.unlabelled).then_some(place);
+    let unknown = if act.unlabelled { ", and the control has no name" } else { "" };
     for gate in ORDER {
         let rules = policy.rules(gate);
         if let Some(a) = rules.apps.iter().find(|a| a.eq_ignore_ascii_case(bundle)) {
             return Some(Hit {
                 gate,
-                why: format!("the app is {}", act.app_name),
-                place: Some(a.to_lowercase()),
+                why: format!("the app is {}{unknown}", act.app_name),
+                place: covers(a.to_lowercase()),
             });
         }
         if let Some(p) = rules.places.iter().find(|p| place_text.contains(&p.to_lowercase())) {
-            return Some(Hit { gate, why: format!("the page is on {p}"), place: Some(p.to_lowercase()) });
+            return Some(Hit { gate, why: format!("the page is on {p}{unknown}"), place: covers(p.to_lowercase()) });
         }
     }
     None
@@ -629,6 +704,22 @@ mod tests {
     fn words_drop_punctuation_and_case() {
         assert_eq!(words("Don’t Save…"), vec!["don't", "save"]);
         assert_eq!(words("  Pay $42.00 now! "), vec!["pay", "42", "00", "now"]);
+        assert_eq!(words("Оплатить сейчас"), vec!["оплатить", "сейчас"], "a real Russian word stays as it is");
+    }
+
+    #[test]
+    fn labels_that_only_look_different_are_caught() {
+        for label in [
+            "Pay $42.00 now and agree to the terms of service and the privacy policy today",
+            "P\u{AD}ay now", "P\u{2060}ay now", "P\u{200B}ay now", "P\u{0430}y now", "\u{FF30}\u{FF41}\u{FF59}",
+            "\u{1D40F}\u{1D41A}\u{1D432}", "Book now", "Reserve", "Confirm", "Continue to payment", "Order", "Authorize",
+        ] {
+            assert_eq!(gate_of(&click(label)), Some(Gate::Money), "{label:?}");
+        }
+        assert_eq!(gate_of(&click("Trash")), Some(Gate::Destructive));
+        for label in ["Order history", "Confirm email address", "Reserved seating", "Trash settings", "Booking details"] {
+            assert_eq!(gate_of(&click(label)), None, "{label:?} is no hard stop");
+        }
     }
 
     #[test]
@@ -738,6 +829,15 @@ mod tests {
         let hit = evaluate(&Policy::default(), &act).unwrap();
         assert_eq!(hit.gate, Gate::Passwords);
         assert!(hit.place.is_some());
+    }
+
+    #[test]
+    fn a_control_with_no_name_asks_every_time_on_a_listed_place() {
+        let mut act = Act { verb: "click".into(), unlabelled: true, url: "https://www.commbank.com.au/".into(), ..Default::default() };
+        let hit = evaluate(&Policy::default(), &act).unwrap();
+        assert_eq!((hit.gate, hit.place), (Gate::Money, None));
+        act.url = "https://example.com/".into();
+        assert_eq!(gate_of(&act), None, "elsewhere an icon with no name passes");
     }
 
     #[test]

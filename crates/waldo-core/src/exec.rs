@@ -1005,6 +1005,7 @@ impl Executor {
                 }
                 let mut act = self.act("click", &app);
                 let (chain, in_control) = ax::label_chain(&el);
+                act.unlabelled = (in_control || actionable) && chain.is_empty() && label.is_empty();
                 act.labels = chain.into_iter().map(|l| Labeled { label: l, control: in_control || actionable }).collect();
                 if !label.is_empty() {
                     act.labels.push(Labeled { label: label.clone(), control: actionable || in_control });
@@ -1091,6 +1092,7 @@ impl Executor {
                     let (chain, in_control) = ax::label_chain(h);
                     let d = h.describe();
                     what = Self::describe_target(&d.short, chain.first().map(String::as_str).unwrap_or(""));
+                    act.unlabelled = in_control && chain.is_empty();
                     act.labels = chain.into_iter().map(|l| Labeled { label: l, control: in_control }).collect();
                 }
                 let gated = self.would_stop(&act);
