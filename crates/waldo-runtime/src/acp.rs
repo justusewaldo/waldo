@@ -641,26 +641,29 @@ pub fn acp_tool_line(upd: &Value) -> Option<String> {
     Some(tool_line(candidate, args))
 }
 
-/// Returns true when an ACP `session/request_permission` targets one of Waldo's
-/// own MCP tools. Non-Waldo tools (such as shell or filesystem tools) are
-/// denied by policy.
+/// Waldo's tools by name, as [`crate::tools`] lists them.
+fn is_waldo_tool(name: &str) -> bool {
+    crate::tools::list().as_array().into_iter().flatten().any(|t| t["name"] == name)
+}
+
+/// Returns true when an ACP `session/request_permission` is for one of Waldo's
+/// own MCP tools, by its whole name. The words around a name do not count: a
+/// shell command can hold any text, and an agent may put it in the title.
 pub fn is_waldo_permission_request(params: &Value) -> bool {
     let tc = &params["toolCall"];
-    let title = tc["title"].as_str().unwrap_or("").to_ascii_lowercase();
-    let name = tc["name"].as_str().unwrap_or("").to_ascii_lowercase();
-    let raw = tc.get("rawInput").or_else(|| tc.get("args")).unwrap_or(&Value::Null);
-    let server = raw["ServerName"].as_str().unwrap_or("").to_ascii_lowercase();
-    server == "waldo"
-        || server.starts_with("waldo_")
-        || title.starts_with("waldo_")
-        || title.starts_with("waldo/")
-        || title.contains("mcp__waldo__")
-        || name.starts_with("waldo_")
-        || name.starts_with("mcp__waldo__")
+    // The title speaks only for an agent that sends no name.
+    let call = tc["name"].as_str().filter(|n| !n.is_empty()).or(tc["title"].as_str()).unwrap_or("");
+    if call == "call_mcp_tool" {
+        let raw = tc.get("rawInput").or_else(|| tc.get("args")).unwrap_or(&Value::Null);
+        let server = raw["ServerName"].as_str().unwrap_or("");
+        return (server == "waldo" || server.starts_with("waldo_")) && raw["ToolName"].as_str().is_some_and(is_waldo_tool);
+    }
+    ["mcp__waldo__", "waldo_", "waldo/"].iter().any(|p| call.strip_prefix(p).is_some_and(is_waldo_tool))
 }
 
 /// Builds the JSON-RPC 2.0 response for an ACP `session/request_permission`
-/// request: allows Waldo MCP tools and rejects non-Waldo tools.
+/// request: allows Waldo MCP tools and rejects non-Waldo tools. With no way
+/// to reject among the options, the answer is "cancelled".
 pub fn build_permission_reply(req_id: Value, params: &Value) -> Value {
     let allow_waldo = is_waldo_permission_request(params);
     let options = params["options"].as_array().cloned().unwrap_or_default();
@@ -673,7 +676,6 @@ pub fn build_permission_reply(req_id: Value, params: &Value) -> Value {
         options
             .iter()
             .find(|o| o["kind"].as_str().is_some_and(|k| k.contains("reject") || k.contains("deny")))
-            .or_else(|| options.last())
     };
     let outcome = match picked.and_then(|o| o["optionId"].as_str()) {
         Some(opt_id) => json!({ "outcome": "selected", "optionId": opt_id }),
@@ -1505,6 +1507,29 @@ mod tests {
         });
         let deny_reply = build_permission_reply(json!(10), &bash_perm);
         assert_eq!(deny_reply["result"]["outcome"]["optionId"], "deny-once");
+    }
+
+    #[test]
+    fn only_a_waldo_tools_whole_name_is_allowed() {
+        let ask = |tool_call: Value| is_waldo_permission_request(&json!({ "toolCall": tool_call }));
+        for title in ["waldo_click", "waldo/see", "mcp__waldo__type"] {
+            assert!(ask(json!({ "title": title })), "{title}");
+        }
+        assert!(ask(json!({ "name": "mcp__waldo__see", "title": "Look at the screen" })));
+        assert!(ask(json!({ "name": "call_mcp_tool", "rawInput": { "ServerName": "waldo_3e87f8f7", "ToolName": "click" } })));
+
+        for title in ["cat notes-mcp__waldo__see.txt", "waldo_click; rm -rf ~", "waldo_rm", "waldo/../bin/sh", "mcp__waldo__see && ls", "WALDO_SEE", ""] {
+            assert!(!ask(json!({ "title": title })), "{title}");
+        }
+        assert!(!ask(json!({ "name": "bash", "title": "waldo_click" })), "the name decides, not the title");
+        assert!(!ask(json!({ "name": "bash", "rawInput": { "command": "ls", "ServerName": "waldo", "ToolName": "see" } })));
+        assert!(!ask(json!({ "name": "call_mcp_tool", "rawInput": { "ServerName": "files", "ToolName": "see" } })));
+    }
+
+    #[test]
+    fn a_no_never_picks_an_allow() {
+        let params = json!({ "toolCall": { "title": "bash" }, "options": [{ "optionId": "yes", "kind": "allow_once" }] });
+        assert_eq!(build_permission_reply(json!(1), &params)["result"]["outcome"]["outcome"], "cancelled");
     }
 
     /// Regression test for the `gemini --acp` grandchild-pipe deadlock:
