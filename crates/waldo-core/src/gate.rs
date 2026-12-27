@@ -417,6 +417,18 @@ fn chord_rule_matches(rule: &str, chord: &str, bundle: &str) -> bool {
     canonical_chord(keys).as_deref() == Some(chord)
 }
 
+/// True for a key press that puts text in: a character, a space, or a paste.
+pub fn enters_text(chord: &str) -> bool {
+    let mut parts: Vec<&str> = chord.split('+').collect();
+    let key = parts.pop().unwrap_or("");
+    let with = |m: &str| parts.contains(&m);
+    if with("cmd") || with("ctrl") {
+        // cmd+v in every form, and the two that Cocoa and terminals know.
+        return key == "v" || (key == "y" && with("ctrl"));
+    }
+    key.chars().count() == 1 || key == "space"
+}
+
 fn is_return(chord: &str) -> bool {
     chord == "return"
 }
@@ -451,9 +463,9 @@ pub fn evaluate(policy: &Policy, act: &Act) -> Option<Hit> {
     let bundle = act.app_bundle.as_str();
     let place_text = format!("{} {}", act.url, act.window).to_lowercase();
 
-    // 1. Typing into a password field.
-    if (act.verb == "type" || act.chord.as_deref() == Some("cmd+v")) && act.focus_role == "securefield"
-    {
+    // 1. Typing into a password field, one key at a time or all at once.
+    let types = act.verb == "type" || act.chord.as_deref().is_some_and(enters_text);
+    if types && act.focus_role == "securefield" {
         return Some(Hit {
             gate: Gate::Passwords,
             why: "the focus is in a password field".into(),
@@ -813,6 +825,21 @@ mod tests {
         let mut paste = key("cmd+v", "com.apple.Safari");
         paste.focus_role = "securefield".into();
         assert_eq!(gate_of(&paste), Some(Gate::Passwords));
+    }
+
+    #[test]
+    fn any_key_that_types_or_pastes_in_a_password_field_stops() {
+        for (chord, stops) in [
+            ("h", true), ("shift+h", true), ("alt+3", true), ("space", true), ("7", true), ("+", true),
+            ("cmd+v", true), ("shift+cmd+v", true), ("alt+shift+cmd+v", true), ("ctrl+y", true),
+            ("tab", false), ("delete", false), ("left", false), ("cmd+a", false), ("escape", false),
+        ] {
+            let mut act = key(chord, "com.apple.Safari");
+            act.focus_role = "securefield".into();
+            assert_eq!(gate_of(&act), stops.then_some(Gate::Passwords), "{chord}");
+            act.focus_role = "textfield".into();
+            assert_eq!(gate_of(&act), None, "{chord} in a plain field");
+        }
     }
 
     #[test]
