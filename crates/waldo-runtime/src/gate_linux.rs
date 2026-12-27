@@ -60,8 +60,7 @@ impl Gate {
     }
 }
 
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
-#[serde(default)]
+#[derive(Clone, Debug, Default, Serialize)]
 pub struct Rules {
     /// Words on the thing clicked, or on the default button when Return is
     /// pressed. A rule matches whole words in order.
@@ -76,7 +75,7 @@ pub struct Rules {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(default)]
+#[serde(from = "PolicyFile")]
 pub struct Policy {
     pub money: Rules,
     pub sending: Rules,
@@ -88,6 +87,57 @@ pub struct Policy {
     pub chat_places: Vec<String>,
     /// Labels of places where a drop destroys the thing dropped.
     pub drop_targets: Vec<String>,
+}
+
+/// `policy.json` as the person wrote it. A list they leave out keeps its
+/// default, so adding one label never drops the rest. A name Waldo does not
+/// know is an error, so a slip such as `lables` never passes in silence. An
+/// empty list, `[]`, is how to remove one on purpose.
+#[derive(Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct PolicyFile {
+    money: RulesFile,
+    sending: RulesFile,
+    passwords: RulesFile,
+    destructive: RulesFile,
+    chat_apps: Option<Vec<String>>,
+    chat_places: Option<Vec<String>>,
+    drop_targets: Option<Vec<String>>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct RulesFile {
+    labels: Option<Vec<String>>,
+    chords: Option<Vec<String>>,
+    apps: Option<Vec<String>>,
+    places: Option<Vec<String>>,
+}
+
+impl RulesFile {
+    fn over(self, base: Rules) -> Rules {
+        Rules {
+            labels: self.labels.unwrap_or(base.labels),
+            chords: self.chords.unwrap_or(base.chords),
+            apps: self.apps.unwrap_or(base.apps),
+            places: self.places.unwrap_or(base.places),
+        }
+    }
+}
+
+impl From<PolicyFile> for Policy {
+    fn from(f: PolicyFile) -> Policy {
+        let base = Policy::default();
+        Policy {
+            money: f.money.over(base.money),
+            sending: f.sending.over(base.sending),
+            passwords: f.passwords.over(base.passwords),
+            destructive: f.destructive.over(base.destructive),
+            chat_apps: f.chat_apps.unwrap_or(base.chat_apps),
+            chat_places: f.chat_places.unwrap_or(base.chat_places),
+            drop_targets: f.drop_targets.unwrap_or(base.drop_targets),
+        }
+    }
 }
 
 fn strings(items: &[&str]) -> Vec<String> {
@@ -187,14 +237,15 @@ impl Default for Policy {
 
 impl Policy {
     /// The built-in policy, or `policy.json` from the state folder if the
-    /// person has written one. A file that does not parse is an error, so a
-    /// typo can never switch the gates off without a word.
+    /// person has written one. A file that does not parse, or cannot be read,
+    /// is an error, so a typo can never switch the gates off without a word.
     pub fn load() -> Result<Policy, String> {
         let path = state::dir().join("policy.json");
         match fs::read_to_string(&path) {
             Ok(text) => serde_json::from_str(&text)
                 .map_err(|e| format!("{} does not parse: {e}", path.display())),
-            Err(_) => Ok(Policy::default()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Policy::default()),
+            Err(e) => Err(format!("{} cannot be read: {e}", path.display())),
         }
     }
 
@@ -731,11 +782,23 @@ mod tests {
     }
 
     #[test]
-    fn a_partial_policy_file_keeps_the_other_defaults() {
-        let p: Policy = serde_json::from_str(r#"{"money":{"labels":["pay"]}}"#).unwrap();
+    fn a_partial_policy_file_keeps_every_other_default() {
+        let read = |text: &str| serde_json::from_str::<Policy>(text);
+        let base = Policy::default();
+        let p = read(r#"{"money":{"labels":["pay"]}}"#).unwrap();
         assert_eq!(p.money.labels, vec!["pay"]);
-        assert!(p.money.places.is_empty());
-        assert!(!p.destructive.labels.is_empty());
-        assert!(!p.chat_apps.is_empty());
+        assert_eq!((p.money.places.len(), p.money.apps.len()), (base.money.places.len(), base.money.apps.len()));
+        assert_eq!(p.destructive.labels, base.destructive.labels);
+        assert_eq!(p.chat_apps, base.chat_apps);
+        assert!(read(r#"{"money":{"places":[]}}"#).unwrap().money.places.is_empty(), "an empty list removes it");
+        let whole = read(&serde_json::to_string(&base).unwrap()).unwrap();
+        assert_eq!(whole.money.labels, base.money.labels, "what `waldo policy` prints reads back");
+    }
+
+    #[test]
+    fn a_slip_in_the_policy_file_is_an_error() {
+        for text in [r#"{"money":{"lables":["pay"]}}"#, r#"{"mony":{}}"#, r#"{"money":["pay"]}"#] {
+            assert!(serde_json::from_str::<Policy>(text).is_err(), "{text}");
+        }
     }
 }
