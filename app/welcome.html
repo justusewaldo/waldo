@@ -1,0 +1,2406 @@
+<!doctype html>
+<!--
+  Waldo.app's welcome page: what Waldo needs from macOS, and how to give it.
+  The app reports what is granted once a second with welcome({...}), and the
+  page answers with what the person pressed. Built into the app as WELCOME.
+  The waving glove is the shared Waldo: the waldo-motion block below is
+  built from src/lib/waldo in justusewaldo/website by npm run motion.
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<style>
+  :root {
+    --ink: #1B1A18; --muted: #8B847A; --line: #E9E2D6; --orange: #FF6A2B; --orange-2: #E2541A;
+    --cream: #FBF6EE; --butter: #FFE9A6; --green: #1E7B3B; --green-bg: #DDF5E5; --green-line: #9ED8B1;
+    --sans: system-ui, -apple-system, "SF Pro Text", "Helvetica Neue", Arial, sans-serif;
+    --round: ui-rounded, "SF Pro Rounded", system-ui, -apple-system, sans-serif;
+    --pop: 3px 3px 0 var(--ink); --spring: cubic-bezier(.2, 1.5, .35, 1);
+  }
+  html, body { margin: 0; height: 100%; overflow-x: hidden; overflow-y: auto; background: var(--cream); color: var(--ink); font: 15px/1.45 var(--sans); -webkit-user-select: none; user-select: none; cursor: default; }
+  .defs { position: absolute; width: 0; height: 0; }
+  main { padding: 40px 52px 24px; }
+  header { display: flex; align-items: center; gap: 14px; }
+  .glove { width: 54px; height: 60px; transform-origin: 50% 90%; animation: wave 1.4s ease-in-out .3s 1; }
+  @keyframes wave { 25% { transform: rotate(-14deg); } 75% { transform: rotate(12deg); } }
+  .glove.live { animation: none; overflow: visible; }
+  .mark { width: 128px; height: 36px; color: var(--ink); }
+  h1 { font: 700 26px/1.2 var(--round); margin: 22px 0 4px; letter-spacing: -.01em; }
+  .lead { margin: 0 0 22px; color: #4A463F; font-size: 15.5px; }
+  .steps { display: grid; gap: 12px; }
+  .step {
+    display: grid; grid-template-columns: 34px 1fr auto; align-items: center; gap: 14px;
+    padding: 14px 16px; border-radius: 16px; background: #fff; border: 1.5px solid var(--line);
+    transition: border-color .2s, box-shadow .2s;
+  }
+  .step.done { border-color: var(--green-line); }
+  .num { width: 30px; height: 30px; border-radius: 50%; display: grid; place-items: center; font: 700 14px var(--round); background: var(--cream); border: 1.5px solid var(--line); }
+  .step.done .num { background: var(--green-bg); border-color: var(--green-line); color: var(--green); }
+  .step b { display: block; font: 700 15.5px var(--round); }
+  .step span { color: var(--muted); font-size: 13.5px; }
+  button {
+    font: 700 13.5px var(--round); color: #fff; background: var(--orange); border: 2px solid var(--ink);
+    border-radius: 999px; padding: 7px 15px; box-shadow: var(--pop); cursor: pointer;
+    transition: transform .12s, box-shadow .12s;
+  }
+  button:active { transform: translate(2px, 2px); box-shadow: 1px 1px 0 var(--ink); }
+  .ok { font: 700 12.5px var(--round); color: var(--green); background: var(--green-bg); border: 1.5px solid var(--green-line); border-radius: 999px; padding: 5px 11px; white-space: nowrap; }
+  .toggle { width: 44px; height: 26px; border-radius: 999px; background: #D7D2C9; position: relative; border: 0; box-shadow: none; padding: 0; transition: background .2s; }
+  .toggle i { position: absolute; left: 3px; top: 3px; width: 20px; height: 20px; border-radius: 50%; background: #fff; box-shadow: 0 1px 3px rgba(0, 0, 0, .3); transition: left .25s var(--spring); }
+  .toggle.on { background: #34C759; }
+  .toggle.on i { left: 21px; }
+  .toggle:active { transform: none; box-shadow: none; }
+  footer { display: flex; align-items: center; gap: 16px; margin-top: 24px; }
+  .go { font-size: 16px; padding: 11px 22px; }
+  .go:disabled { background: #D7D2C9; color: #fff; cursor: default; box-shadow: none; border-color: #B5AB9B; }
+  .hint { color: #4A463F; font: 600 14px var(--round); }
+  kbd { font: 700 12px var(--round); padding: 2px 7px 3px; border-radius: 6px; background: #fff; border: 1.5px solid var(--ink); box-shadow: 0 2px 0 var(--ink); }
+  .fine { margin-top: 18px; color: var(--muted); font-size: 12.5px; }
+  .go.pulse { animation: pulse 1.6s ease-in-out infinite; }
+  @keyframes pulse { 50% { transform: scale(1.05); box-shadow: 5px 5px 0 var(--ink); } }
+  #ai .state { display: grid; gap: 8px; justify-items: end; }
+  .waiting { color: var(--muted); font: 600 12.5px var(--round); white-space: nowrap; }
+  .stuck { grid-column: 2 / 4; display: none; margin-top: -2px; color: #4A463F; font-size: 13px; }
+  .stuck a { color: var(--orange-2); font-weight: 700; cursor: pointer; text-decoration: underline; }
+  .step.slow .stuck { display: block; }
+  .ais { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+  .step .ai {
+    display: grid; gap: 1px; text-align: left; padding: 7px 13px 8px; border-radius: 12px;
+    font: inherit; color: var(--ink); background: #fff; border: 1.5px solid var(--line); box-shadow: none;
+    transition: border-color .15s, background .15s, transform .12s, box-shadow .12s;
+  }
+  .step .ai b { font: 700 14.5px var(--round); }
+  .step .ai small { font: 600 11.5px var(--round); color: var(--muted); }
+  .step .ai:hover { border-color: var(--ink); }
+  .step .ai:active { transform: translate(1px, 1px); box-shadow: none; }
+  .step .ai.on { background: var(--butter); border: 2px solid var(--ink); box-shadow: 2px 2px 0 var(--ink); padding: 6.5px 12.5px 7.5px; }
+  .step .ai.on b::after { content: " ✓"; color: var(--green); }
+  .step .ai.missing { border-style: dashed; background: transparent; }
+  .step .ai.missing b { color: var(--muted); }
+  .step .ai.missing small { color: var(--orange-2); }
+  .ai-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 9px; padding-top: 8px; border-top: 1px dashed var(--line); }
+  .ai-bar-label { font: 700 11.5px var(--round); color: var(--muted); margin-right: 2px; }
+  .step .pill {
+    font: 700 11.5px var(--round); color: var(--ink); background: var(--cream);
+    border: 1.5px solid var(--line); border-radius: 999px; padding: 3px 10px; box-shadow: none;
+  }
+  .step .pill.on { background: var(--butter); border-color: var(--ink); }
+  .others { display: none; }
+  .others.on { display: block; }
+  .more { display: block; width: fit-content; margin-top: 5px; color: var(--orange-2); font: 700 12.5px var(--round); cursor: pointer; }
+  .more:hover { text-decoration: underline; }
+  .step .pill.key-btn { margin-left: auto; color: var(--orange-2); border-color: var(--orange); background: #fff; }
+</style>
+</head>
+<body>
+<svg class="defs" aria-hidden="true">
+  <defs>
+    <g id="gl-shapes">
+      <path d="M-28 -20V-67A9 9 0 0 1 -10 -67V-20Z"/>
+      <path d="M-9 -20V-73A9 9 0 0 1 9 -73V-20Z"/>
+      <path d="M10 -20V-65A9 9 0 0 1 28 -65V-20Z"/>
+      <path transform="rotate(-58 -26 -2)" d="M-34.5 4V-33.5A8.5 8.5 0 0 1 -17.5 -33.5V4Z"/>
+      <rect x="-30" y="-36" width="60" height="52" rx="22"/>
+      <rect x="-34" y="10" width="68" height="22" rx="10"/>
+    </g>
+    <symbol id="glove" viewBox="-72 -92 116 130">
+      <use href="#gl-shapes" fill="#1B1A18" stroke="#1B1A18" stroke-width="7" stroke-linejoin="round"/>
+      <use href="#gl-shapes" fill="#fff"/>
+      <rect x="-34" y="10" width="68" height="22" rx="10" fill="#FF6A2B"/>
+      <path d="M-25 21H25" stroke="#fff" stroke-opacity=".5" stroke-width="3" stroke-linecap="round"/>
+      <circle cx="-11" cy="-10" r="8.5" fill="#fff" stroke="#1B1A18" stroke-width="2.5"/>
+      <circle cx="11" cy="-10" r="8.5" fill="#fff" stroke="#1B1A18" stroke-width="2.5"/>
+      <circle cx="-9.4" cy="-9" r="3.8" fill="#1B1A18"/>
+      <circle cx="12.6" cy="-9" r="3.8" fill="#1B1A18"/>
+    </symbol>
+    <symbol id="wordmark" viewBox="5.5 -728.0 2639.3 753.0"><g fill="currentColor"><path d="M234.0 10Q207.0 10 192.5 0.0Q178.0 -10 171.5 -24.0Q165.0 -38 161.0 -48L20.0 -397Q13.0 -421 13.5 -437.5Q14.0 -454 25.5 -465.5Q37.0 -477 62.0 -486Q100.0 -502 124.0 -495.0Q148.0 -488 160.0 -454L234.0 -253L300.0 -438Q304.0 -448 311.0 -460.5Q318.0 -473 332.5 -483.0Q347.0 -493 372.0 -493Q399.0 -493 414.0 -483.0Q429.0 -473 436.5 -460.0Q444.0 -447 447.0 -438L513.0 -253L583.0 -442Q597.0 -479 620.0 -492.0Q643.0 -505 681.0 -489Q716.0 -474 729.0 -452.0Q742.0 -430 726.0 -396L585.0 -48Q581.0 -37 574.0 -23.0Q567.0 -9 553.0 0.5Q539.0 10 514.0 10Q488.0 10 474.0 1.5Q460.0 -7 452.5 -21.0Q445.0 -35 440.0 -49L373.0 -233L307.0 -49Q300.0 -31 294.0 -17.5Q288.0 -4 274.5 3.0Q261.0 10 234.0 10Z"/><path d="M1166.9029490431844 8Q1129.9029490431844 8 1112.4029490431844 -5.0Q1094.9029490431844 -18 1094.9029490431844 -37L1104.9029490431844 -54Q1098.9029490431844 -44 1081.9029490431844 -29.5Q1064.9029490431844 -15 1037.9029490431844 -3.5Q1010.9029490431844 8 970.9029490431844 8Q924.9029490431844 8 883.4029490431844 -12.0Q841.9029490431844 -32 809.9029490431844 -67.5Q777.9029490431844 -103 759.4029490431844 -148.0Q740.9029490431844 -193 740.9029490431844 -243Q740.9029490431844 -292 759.4029490431844 -336.5Q777.9029490431844 -381 810.4029490431844 -415.5Q842.9029490431844 -450 883.9029490431844 -470.0Q924.9029490431844 -490 970.9029490431844 -490Q1007.9029490431844 -490 1033.9029490431844 -479.5Q1059.9029490431844 -469 1077.4029490431844 -455.0Q1094.9029490431844 -441 1103.9029490431844 -428L1095.9029490431844 -442Q1094.9029490431844 -466 1112.4029490431844 -478.5Q1129.9029490431844 -491 1167.9029490431844 -491Q1203.9029490431844 -491 1219.4029490431844 -480.0Q1234.9029490431844 -469 1238.4029490431844 -451.0Q1241.9029490431844 -433 1241.9029490431844 -413V-68Q1241.9029490431844 -49 1238.4029490431844 -31.0Q1234.9029490431844 -13 1219.4029490431844 -2.5Q1203.9029490431844 8 1166.9029490431844 8ZM992.9029490431844 -141Q1018.9029490431844 -141 1040.4029490431844 -154.5Q1061.9029490431844 -168 1074.4029490431844 -191.0Q1086.9029490431844 -214 1086.9029490431844 -242Q1086.9029490431844 -271 1073.9029490431844 -293.5Q1060.9029490431844 -316 1038.9029490431844 -329.5Q1016.9029490431844 -343 990.9029490431844 -343Q961.9029490431844 -343 939.4029490431844 -329.0Q916.9029490431844 -315 903.4029490431844 -292.0Q889.9029490431844 -269 889.9029490431844 -240Q889.9029490431844 -213 903.4029490431844 -190.5Q916.9029490431844 -168 940.4029490431844 -154.5Q963.9029490431844 -141 992.9029490431844 -141Z"/><path d="M1511.3085032967897 9Q1470.3085032967897 9 1438.8085032967897 4.5Q1407.3085032967897 0 1384.8085032967897 -12.0Q1362.3085032967897 -24 1348.3085032967897 -45.0Q1334.3085032967897 -66 1327.8085032967897 -99.5Q1321.3085032967897 -133 1321.3085032967897 -182V-644Q1321.3085032967897 -664 1324.8085032967897 -681.0Q1328.3085032967897 -698 1344.3085032967897 -709.0Q1360.3085032967897 -720 1396.3085032967897 -720Q1432.3085032967897 -720 1447.8085032967897 -709.0Q1463.3085032967897 -698 1467.3085032967897 -681.0Q1471.3085032967897 -664 1471.3085032967897 -644V-189Q1471.3085032967897 -173 1472.8085032967897 -162.5Q1474.3085032967897 -152 1478.8085032967897 -146.0Q1483.3085032967897 -140 1491.3085032967897 -138.0Q1499.3085032967897 -136 1512.3085032967897 -136Q1524.3085032967897 -136 1536.8085032967897 -133.0Q1549.3085032967897 -130 1558.3085032967897 -115.0Q1567.3085032967897 -100 1567.3085032967897 -65Q1567.3085032967897 -29 1558.3085032967897 -13.0Q1549.3085032967897 3 1536.8085032967897 6.0Q1524.3085032967897 9 1511.3085032967897 9Z"/><path d="M1793.9256235936346 8Q1748.9256235936346 8 1707.4256235936346 -11.5Q1665.9256235936346 -31 1633.9256235936346 -66.0Q1601.9256235936346 -101 1583.4256235936346 -146.5Q1564.9256235936346 -192 1564.9256235936346 -243Q1564.9256235936346 -292 1583.4256235936346 -336.5Q1601.9256235936346 -381 1634.4256235936346 -415.5Q1666.9256235936346 -450 1707.9256235936346 -470.0Q1748.9256235936346 -490 1793.9256235936346 -490Q1841.9256235936346 -490 1878.4256235936346 -470.5Q1914.9256235936346 -451 1939.9256235936346 -417.0Q1964.9256235936346 -383 1977.4256235936346 -338.0Q1989.9256235936346 -293 1990.9256235936346 -244Q1991.9256235936346 -193 1979.4256235936346 -148.0Q1966.9256235936346 -103 1941.9256235936346 -68.0Q1916.9256235936346 -33 1880.4256235936346 -12.5Q1843.9256235936346 8 1793.9256235936346 8ZM1813.9256235936346 -140Q1840.9256235936346 -140 1862.4256235936346 -153.5Q1883.9256235936346 -167 1897.4256235936346 -190.0Q1910.9256235936346 -213 1910.9256235936346 -241Q1910.9256235936346 -270 1897.9256235936346 -292.5Q1884.9256235936346 -315 1862.9256235936346 -328.0Q1840.9256235936346 -341 1812.9256235936346 -341Q1785.9256235936346 -341 1763.4256235936346 -328.0Q1740.9256235936346 -315 1728.4256235936346 -292.5Q1715.9256235936346 -270 1715.9256235936346 -241Q1715.9256235936346 -213 1728.9256235936346 -190.0Q1741.9256235936346 -167 1764.9256235936346 -153.5Q1787.9256235936346 -140 1813.9256235936346 -140ZM1988.9256235936346 9Q1954.9256235936346 9 1937.9256235936346 -2.0Q1920.9256235936346 -13 1915.9256235936346 -36V-642Q1915.9256235936346 -661 1918.4256235936346 -678.5Q1920.9256235936346 -696 1935.9256235936346 -707.0Q1950.9256235936346 -718 1987.9256235936346 -718Q2024.9256235936346 -718 2040.4256235936346 -707.5Q2055.9256235936346 -697 2059.4256235936346 -680.0Q2062.9256235936346 -663 2062.9256235936346 -643V-67Q2062.9256235936346 -48 2059.4256235936346 -30.5Q2055.9256235936346 -13 2040.4256235936346 -2.0Q2024.9256235936346 9 1988.9256235936346 9Z"/><path d="M2379.7549296646002 17Q2332.7549296646002 17 2286.2549296646002 -1.5Q2239.7549296646002 -20 2201.7549296646002 -54.0Q2163.7549296646002 -88 2141.7549296646002 -135.5Q2119.7549296646002 -183 2119.7549296646002 -241Q2119.7549296646002 -295 2139.7549296646002 -341.5Q2159.7549296646002 -388 2195.7549296646002 -424.0Q2231.7549296646002 -460 2278.2549296646002 -480.5Q2324.7549296646002 -501 2377.7549296646002 -501Q2449.7549296646002 -501 2508.2549296646002 -466.5Q2566.7549296646002 -432 2601.7549296646002 -373.0Q2636.7549296646002 -314 2636.7549296646002 -242Q2636.7549296646002 -181 2614.2549296646002 -133.5Q2591.7549296646002 -86 2554.2549296646002 -52.0Q2516.7549296646002 -18 2471.2549296646002 -0.5Q2425.7549296646002 17 2379.7549296646002 17ZM2377.7549296646002 -134Q2401.7549296646002 -134 2426.7549296646002 -146.0Q2451.7549296646002 -158 2468.7549296646002 -182.0Q2485.7549296646002 -206 2485.7549296646002 -243Q2485.7549296646002 -275 2471.7549296646002 -299.0Q2457.7549296646002 -323 2433.2549296646002 -336.5Q2408.7549296646002 -350 2376.7549296646002 -350Q2346.7549296646002 -350 2323.2549296646002 -336.0Q2299.7549296646002 -322 2285.2549296646002 -297.5Q2270.7549296646002 -273 2270.7549296646002 -242Q2270.7549296646002 -206 2287.2549296646002 -181.5Q2303.7549296646002 -157 2328.7549296646002 -145.5Q2353.7549296646002 -134 2377.7549296646002 -134Z"/></g></symbol>
+  </defs>
+</svg>
+<main>
+  <header>
+    <svg class="glove" id="hello"><use href="#glove"/></svg>
+    <svg class="mark"><use href="#wordmark"/></svg>
+  </header>
+  <h1 id="title">Hands for every AI on your Mac.</h1>
+  <p class="lead" id="lead">Ask Waldo to do something, and he does it in your apps while you watch. Three things first.</p>
+  <div class="steps">
+    <div class="step" id="act">
+      <div class="num">1</div>
+      <div><b>Let him press and type</b><span>Accessibility, in System Settings. Switch Waldo on.</span></div>
+      <div class="state"></div>
+      <div class="stuck">On in System Settings, and still waiting? macOS may be holding an older Waldo. <a data-reset>Start over</a></div>
+    </div>
+    <div class="step" id="see">
+      <div class="num">2</div>
+      <div><b>Let him see the screen</b><span>Screen Recording, in System Settings. If macOS offers to reopen Waldo, either answer works.</span></div>
+      <div class="state"></div>
+      <div class="stuck">On in System Settings, and still waiting? macOS may be holding an older Waldo. <a data-reset>Start over</a></div>
+    </div>
+    <div class="step" id="ai">
+      <div class="num">3</div>
+      <div>
+        <b>Find your AI</b><span id="aiLine">Looking for Claude Code and Antigravity on this Mac.</span>
+        <a class="more" id="more">Models and other AIs</a>
+        <div class="others" id="others">
+        <div class="ais" id="ais"></div>
+        <div class="ai-bar" id="modelBar">
+          <span class="ai-bar-label" id="modelBarLabel">Model:</span>
+          <span id="modelPills" style="display:inline-flex;flex-wrap:wrap;gap:5px;max-height:84px;overflow-y:auto"></span>
+        </div>
+        <div class="ai-bar" id="thinkingBar" style="margin-top:6px;padding-top:6px">
+          <span class="ai-bar-label" id="thinkingBarLabel">Thinking:</span>
+          <span id="thinkingPills" style="display:inline-flex;flex-wrap:wrap;gap:5px"></span>
+          <button type="button" class="pill key-btn" id="setKeyBtn" title="Paste an API key for the selected provider">Set API Key…</button>
+        </div>
+        </div>
+      </div>
+      <div class="state"></div>
+    </div>
+    <div class="step" id="login">
+      <div class="num">4</div>
+      <div><b>Open at login</b><span>So control-option-W always works.</span></div>
+      <div class="state"><button class="toggle" id="loginToggle"><i></i></button></div>
+    </div>
+  </div>
+  <footer>
+    <button class="go" id="go" disabled>Ask Waldo</button>
+    <span class="hint">Or press <kbd>control</kbd> <kbd>option</kbd> <kbd>W</kbd> anywhere.</span>
+  </footer>
+  <p class="fine">Four things always ask you first: money, sending as you, passwords and keys, and deleting. Press esc to pause him at any time. Then press Stop in his bar to end the task.</p>
+</main>
+<!-- waldo-motion: start. The shared Waldo, built from the website's src/lib/waldo by npm run motion. Do not edit by hand. -->
+<style id="waldo-motion-css">
+/* The shared Waldo's styles: his shadow, the effects he leaves (fx.ts), and
+   his thought cloud (think.ts). The site imports this file. npm run motion
+   writes it into the Mac overlay, the welcome window, and the Android overlay.
+   Colours fall back to the brand's own, so it works on any page.
+
+   .waldo-layer        a layer for effects: zero size, at the scene's top left
+   .waldo-ripple       the ring a press leaves
+   .waldo-burst        lines that fly out on impact
+   .waldo-panic-wave   the panic stop's shockwaves, and .waldo-panic-burst
+   .waldo-keycap       a key off a key press, floating away
+   .waldo-streaks      speed lines off a scroll
+   .waldo-flash        the camera's flash at the scene's edge
+   .waldo-viewfinder   corners on the area he shot
+   .waldo-thought      the thought cloud, with three dots */
+
+svg.waldo .hand { filter: drop-shadow(0 12px 12px rgba(60, 25, 10, .28)); }
+.waldo-layer { position: absolute; left: 0; top: 0; width: 0; height: 0; pointer-events: none; }
+
+.waldo-ripple {
+  position: absolute; width: 14px; height: 14px; margin: -7px 0 0 -7px; border-radius: 50%;
+  border: 3px solid var(--orange, #FF6A2B); pointer-events: none; animation: waldo-ripple .6s ease-out forwards;
+}
+@keyframes waldo-ripple { from { transform: scale(.4); opacity: 1; } to { transform: scale(4.6); opacity: 0; border-width: 1px; } }
+
+.waldo-burst, .waldo-panic-burst { position: absolute; width: 0; height: 0; pointer-events: none; }
+.waldo-burst i {
+  position: absolute; left: -2.5px; top: -7px; width: 5px; height: 14px; border-radius: 4px;
+  background: var(--orange, #FF6A2B); opacity: 0; animation: waldo-burst .55s cubic-bezier(.15, .9, .25, 1) forwards;
+}
+.waldo-burst i:nth-child(even) { height: 9px; top: -4.5px; background: var(--ink, #1B1A18); }
+@keyframes waldo-burst {
+  0% { opacity: 1; transform: rotate(var(--a)) translateY(-8px) scaleY(.3); }
+  55% { opacity: 1; }
+  100% { opacity: 0; transform: rotate(var(--a)) translateY(-34px) scaleY(1); }
+}
+
+.waldo-panic-wave {
+  position: absolute; width: 18px; height: 18px; margin: -9px 0 0 -9px; border-radius: 50%;
+  border: 4px solid #FF3B30; box-shadow: 0 0 18px rgba(255, 59, 48, .7);
+  pointer-events: none; animation: waldo-panic-wave .66s cubic-bezier(.15, .88, .28, 1) forwards;
+}
+.waldo-panic-wave.w2 { animation-delay: .07s; border-color: var(--butter, #FFE9A6); }
+@keyframes waldo-panic-wave { from { transform: scale(.35); opacity: 1; } to { transform: scale(6.8); opacity: 0; border-width: 1px; } }
+.waldo-panic-burst i {
+  position: absolute; left: -3px; top: -9px; width: 6px; height: 18px; border-radius: 4px;
+  background: #FF3B30; opacity: 0; animation: waldo-panic-burst .6s cubic-bezier(.12, .92, .22, 1) forwards;
+}
+.waldo-panic-burst i:nth-child(3n+2) { height: 13px; top: -6.5px; background: var(--butter, #FFE9A6); }
+.waldo-panic-burst i:nth-child(3n) { height: 11px; top: -5.5px; background: var(--ink, #1B1A18); }
+@keyframes waldo-panic-burst {
+  0% { opacity: 1; transform: rotate(var(--a)) translateY(-10px) scaleY(.35); }
+  52% { opacity: 1; }
+  100% { opacity: 0; transform: rotate(var(--a)) translateY(-48px) scaleY(1); }
+}
+
+.waldo-keycap {
+  position: absolute; min-width: 26px; padding: 3px 8px 4px; border-radius: 8px; box-sizing: border-box;
+  background: #fff; border: 2px solid var(--ink, #1B1A18); border-bottom-width: 4px;
+  font: 750 13px/1.15 var(--round, ui-rounded, "SF Pro Rounded", system-ui, sans-serif); color: var(--ink, #1B1A18);
+  text-align: center; white-space: nowrap; pointer-events: none;
+  opacity: 0; transform: translate(-50%, -100%) scale(.4);
+  animation: waldo-keycap .85s cubic-bezier(.2, 1.5, .35, 1) forwards;
+}
+@keyframes waldo-keycap {
+  0% { opacity: 0; transform: translate(-50%, -100%) scale(.4); }
+  18% { opacity: 1; transform: translate(-50%, calc(-100% - 12px)) scale(1); }
+  70% { opacity: 1; transform: translate(-50%, calc(-100% - 22px)) scale(1) rotate(-3deg); }
+  100% { opacity: 0; transform: translate(-50%, calc(-100% - 34px)) scale(.9) rotate(-5deg); }
+}
+
+.waldo-streaks { position: absolute; width: 0; height: 0; pointer-events: none; }
+.waldo-streaks i {
+  position: absolute; top: -12px; width: 4px; height: 24px; border-radius: 3px;
+  background: var(--ink, #1B1A18); opacity: 0; animation: waldo-streak .46s ease-out forwards;
+}
+.waldo-streaks i:nth-child(1) { left: -34px; }
+.waldo-streaks i:nth-child(2) { left: -24px; top: -20px; animation-delay: .06s; }
+.waldo-streaks i:nth-child(3) { left: 30px; animation-delay: .12s; }
+@keyframes waldo-streak {
+  0% { opacity: 0; transform: translateY(calc(var(--dir) * -10px)) scaleY(.4); }
+  30% { opacity: .38; }
+  100% { opacity: 0; transform: translateY(calc(var(--dir) * 26px)) scaleY(1); }
+}
+
+.waldo-flash {
+  position: absolute; inset: 0; z-index: 11; border-radius: 12px; pointer-events: none; opacity: 0;
+  box-shadow: inset 0 0 0 5px rgba(255, 255, 255, .97), inset 0 0 90px 24px rgba(255, 255, 255, .6);
+  animation: waldo-flash .5s ease-out forwards;
+}
+@keyframes waldo-flash { 0% { opacity: 0; } 12% { opacity: 1; } 100% { opacity: 0; } }
+
+.waldo-viewfinder { position: absolute; pointer-events: none; animation: waldo-finder .9s ease-out forwards; }
+.waldo-viewfinder i { position: absolute; width: 18px; height: 18px; border: 0 solid var(--orange, #FF6A2B); }
+.waldo-viewfinder i:nth-child(1) { left: -4px; top: -4px; border-width: 3.5px 0 0 3.5px; border-top-left-radius: 6px; }
+.waldo-viewfinder i:nth-child(2) { right: -4px; top: -4px; border-width: 3.5px 3.5px 0 0; border-top-right-radius: 6px; }
+.waldo-viewfinder i:nth-child(3) { left: -4px; bottom: -4px; border-width: 0 0 3.5px 3.5px; border-bottom-left-radius: 6px; }
+.waldo-viewfinder i:nth-child(4) { right: -4px; bottom: -4px; border-width: 0 3.5px 3.5px 0; border-bottom-right-radius: 6px; }
+@keyframes waldo-finder {
+  0% { opacity: 0; transform: scale(1.18); }
+  16% { opacity: 1; transform: scale(1); }
+  70% { opacity: 1; transform: scale(1); }
+  100% { opacity: 0; transform: scale(1); }
+}
+
+/* the thought cloud: two puffs that lead up to it, then the cloud */
+.waldo-thought { position: absolute; left: 0; top: 0; width: 0; height: 0; pointer-events: none; }
+.waldo-thought svg { position: absolute; overflow: visible; }
+.waldo-thought .cloud { transform-origin: 92% 96%; }
+.waldo-thought .puff { transform-origin: 50% 50%; }
+.waldo-thought .cloud, .waldo-thought .puff {
+  opacity: 0; transform: scale(.2);
+  transition: opacity .14s ease, transform .5s var(--spring, cubic-bezier(.2, 1.5, .35, 1));
+}
+.waldo-thought.on .cloud, .waldo-thought.on .puff { opacity: 1; transform: scale(1); }
+.waldo-thought.on .p2 { transition-delay: .06s; }
+.waldo-thought.on .cloud { transition-delay: .13s; }
+
+/* Reduce motion: he still shows what he does, without the moves */
+@media (prefers-reduced-motion: reduce) {
+  .waldo-ripple, .waldo-burst, .waldo-panic-wave, .waldo-panic-burst, .waldo-keycap, .waldo-streaks, .waldo-flash, .waldo-viewfinder { display: none; }
+  .waldo-thought .cloud, .waldo-thought .puff { transition-duration: 0s; }
+}
+</style>
+<script id="waldo-motion">
+"use strict";
+var WaldoMotion = (() => {
+  var __defProp = Object.defineProperty;
+  var __getOwnPropDesc = Object.getOwnPropertyDescriptor;
+  var __getOwnPropNames = Object.getOwnPropertyNames;
+  var __hasOwnProp = Object.prototype.hasOwnProperty;
+  var __export = (target, all) => {
+    for (var name in all)
+      __defProp(target, name, { get: all[name], enumerable: true });
+  };
+  var __copyProps = (to, from, except, desc) => {
+    if (from && typeof from === "object" || typeof from === "function") {
+      for (let key of __getOwnPropNames(from))
+        if (!__hasOwnProp.call(to, key) && key !== except)
+          __defProp(to, key, { get: () => from[key], enumerable: !(desc = __getOwnPropDesc(from, key)) || desc.enumerable });
+    }
+    return to;
+  };
+  var __toCommonJS = (mod) => __copyProps(__defProp({}, "__esModule", { value: true }), mod);
+
+  // src/lib/waldo/index.ts
+  var index_exports = {};
+  __export(index_exports, {
+    Actor: () => Actor,
+    BUTTER: () => BUTTER,
+    CAMERA_AT: () => CAMERA_AT,
+    Clock: () => Clock,
+    Director: () => Director,
+    Fx: () => Fx,
+    GLOVE_BOX: () => GLOVE_BOX,
+    INK: () => INK,
+    Mind: () => Mind,
+    Moves: () => Moves,
+    ORANGE: () => ORANGE,
+    POSES: () => POSES,
+    Puppet: () => Puppet,
+    RIB: () => RIB,
+    STOP: () => STOP,
+    VERSION: () => VERSION,
+    Waldo: () => Waldo,
+    backOut: () => backOut,
+    bump: () => bump,
+    clamp: () => clamp,
+    copyPose: () => copyPose,
+    easeOut: () => easeOut,
+    el: () => el,
+    fingertip: () => fingertip,
+    freeTween: () => freeTween,
+    keyLabel: () => keyLabel,
+    keysOf: () => keysOf,
+    lerp: () => lerp,
+    linear: () => linear,
+    makeCamera: () => makeCamera,
+    makeGlove: () => makeGlove,
+    mixPose: () => mixPose,
+    quiet: () => quiet,
+    smooth: () => smooth,
+    spring: () => spring,
+    swing: () => swing,
+    tapPose: () => tapPose
+  });
+
+  // src/lib/waldo/math.ts
+  var lerp = (a, b, k) => a + (b - a) * k;
+  var clamp = (v, a = 0, b = 1) => Math.max(a, Math.min(b, v));
+  var linear = (k) => k;
+  var easeOut = (k) => 1 - Math.pow(1 - k, 3);
+  var smooth = (k) => k * k * (3 - 2 * k);
+  var swing = (k) => {
+    const c = 1.25 * 1.525;
+    return k < 0.5 ? Math.pow(2 * k, 2) * ((c + 1) * 2 * k - c) / 2 : (Math.pow(2 * k - 2, 2) * ((c + 1) * (k * 2 - 2) + c) + 2) / 2;
+  };
+  var backOut = (k) => {
+    const c = 1.6;
+    return 1 + (c + 1) * Math.pow(k - 1, 3) + c * Math.pow(k - 1, 2);
+  };
+  function bez(a, b, c, d, u) {
+    const v = 1 - u;
+    return v * v * v * a + 3 * v * v * u * b + 3 * v * u * u * c + u * u * u * d;
+  }
+  function bezD(a, b, c, d, u) {
+    const v = 1 - u;
+    return 3 * v * v * (b - a) + 6 * v * u * (c - b) + 3 * u * u * (d - c);
+  }
+  function spring(x, v, target, k, c, dt) {
+    v += ((target - x) * k - v * c) * dt;
+    return [x + v * dt, v];
+  }
+  var bump = (k) => k <= 0 || k >= 1 ? 0 : Math.sin(k * Math.PI);
+
+  // src/lib/waldo/svg.ts
+  var NS = "http://www.w3.org/2000/svg";
+  function el(tag, attrs, parent) {
+    const e = document.createElementNS(NS, tag);
+    for (const k in attrs) e.setAttribute(k, String(attrs[k]));
+    parent.appendChild(e);
+    return e;
+  }
+
+  // src/lib/waldo/glove.ts
+  var INK = "#1B1A18";
+  var ORANGE = "#FF6A2B";
+  var RIB = "#D94E16";
+  var BUTTER = "#FFE9A6";
+  var DIGITS = {
+    // drawn back to front
+    pinky: { base: [20, -14], seg: [15, 12, 10], w: 15 },
+    ring: { base: [18, -22], seg: [18, 14, 11], w: 18 },
+    middle: { base: [0, -22], seg: [21, 16, 14], w: 18 },
+    index: { base: [-18, -22], seg: [19, 14, 12], w: 18 },
+    thumb: { base: [-24, 0], seg: [16, 13, 11], w: 17 }
+  };
+  var ORDER = Object.keys(DIGITS);
+  var TAPPERS = ["ring", "middle", "index"];
+  var OK_INDEX = [-48.3, -60.1, -46.3, 0, 0.45, 1];
+  var OK_THUMB = [-107.6, 52.1, 42.6, 0, 0.45, 1];
+  var POSES = {
+    open: { index: [-7, 2, 2, 0.04, 0, 1], middle: [0, 2, 2, 0.02, 0, 1], ring: [7, 2, 2, 0.06, 0, 1], pinky: [16, 0, 0, 1, 0, 1], thumb: [-58, 8, 8, 0, 0, 1], ok: 0 },
+    point: { index: [-3, 1, 1, 0, 0, 1], middle: [2, 12, 12, 1, 0, 1], ring: [6, 12, 12, 1, 0, 1], pinky: [16, 0, 0, 1, 0, 1], thumb: [-26, 28, 22, 0.2, 0, 1], ok: 0 },
+    palm: { index: [-11, 0, 0, 0, 0, 1], middle: [-1, 0, 0, 0, 0, 1], ring: [10, 0, 0, 0, 0, 1], pinky: [20, 0, 0, 1, 0, 1], thumb: [-70, 6, 4, 0, 0, 1], ok: 0 },
+    fist: { index: [-4, 12, 12, 1, 0, 1], middle: [0, 12, 12, 1, 0, 1], ring: [6, 12, 12, 1, 0, 1], pinky: [16, 0, 0, 1, 0, 1], thumb: [-22, 36, 28, 0.15, 0, 1], ok: 0 },
+    ok: { index: OK_INDEX, middle: [7, 3, 3, 0, 0, 1], ring: [18, 4, 4, 0, 0, 1], pinky: [33, 5, 5, 0, 0, 1], thumb: OK_THUMB, ok: 1 },
+    /** Loose and easy: fingers softly bent. He thinks, drums, and types from here. */
+    relaxed: { index: [-6, 6, 6, 0.05, 0, 1], middle: [0, 6, 6, 0.03, 0, 1], ring: [7, 6, 6, 0.06, 0, 1], pinky: [16, 0, 0, 1, 0, 1], thumb: [-56, 10, 10, 0, 0, 1], ok: 0 },
+    /** Holding the camera: fingers curled behind it, the index up its side and over onto the shutter. */
+    camera: { index: [-4, 6, 70, 0, 0.15, 1], middle: [2, 14, 14, 1, 0, 1], ring: [6, 14, 14, 1, 0, 1], pinky: [16, 0, 0, 1, 0, 1], thumb: [-30, 16, 14, 0.1, 0, 1], ok: 0 }
+  };
+  function mixPose(A, B, k) {
+    const out = { ok: lerp(A.ok, B.ok, k) };
+    for (const n of ORDER) out[n] = A[n].map((v, i) => lerp(v, B[n][i], k));
+    return out;
+  }
+  var copyPose = (P) => mixPose(P, P, 0);
+  function tapPose(base, taps) {
+    const P = copyPose(base);
+    TAPPERS.forEach((n, i) => {
+      const tap = taps[i] || 0;
+      P[n][1] += 10 * tap;
+      P[n][2] += 16 * tap;
+      P[n][3] = Math.min(1, P[n][3] + 0.55 * tap);
+    });
+    return P;
+  }
+  function joints(D, p, extra = [0, 0, 0]) {
+    const s = (1 - 0.8 * p[3]) * (1 + p[4]);
+    const pts = [[D.base[0], D.base[1]]];
+    let th = 0;
+    for (let j = 0; j < 3; j++) {
+      th += p[j] + extra[j];
+      const r = th * Math.PI / 180, L = D.seg[j] * s, q = pts[j];
+      pts.push([q[0] + Math.sin(r) * L, q[1] - Math.cos(r) * L]);
+    }
+    return { pts, th };
+  }
+  function tube(pts, n = 14) {
+    const P = [
+      [2 * pts[0][0] - pts[1][0], 2 * pts[0][1] - pts[1][1]],
+      ...pts,
+      [2 * pts[3][0] - pts[2][0], 2 * pts[3][1] - pts[2][1]]
+    ];
+    const g = (1 + 0.28) / 2 / 3;
+    let d = `M${pts[0][0].toFixed(2)} ${pts[0][1].toFixed(2)}`;
+    for (let i = 1; i < P.length - 2; i++) {
+      const p0 = P[i - 1], p1 = P[i], p2 = P[i + 1], p3 = P[i + 2];
+      const c1 = [p1[0] + (p2[0] - p0[0]) * g, p1[1] + (p2[1] - p0[1]) * g];
+      const c2 = [p2[0] - (p3[0] - p1[0]) * g, p2[1] - (p3[1] - p1[1]) * g];
+      for (let k = 1; k <= n; k++) {
+        const t = k / n, v = 1 - t;
+        const x = v * v * v * p1[0] + 3 * v * v * t * c1[0] + 3 * v * t * t * c2[0] + t * t * t * p2[0];
+        const y = v * v * v * p1[1] + 3 * v * v * t * c1[1] + 3 * v * t * t * c2[1] + t * t * t * p2[1];
+        d += `L${x.toFixed(2)} ${y.toFixed(2)}`;
+      }
+    }
+    return d;
+  }
+  function fingertip(pose, name = "index") {
+    const D = DIGITS[name], { pts, th } = joints(D, pose[name]), r = th * Math.PI / 180;
+    const q = pts[3], out = D.w / 2 - 3;
+    return { x: q[0] + Math.sin(r) * out, y: q[1] - Math.cos(r) * out };
+  }
+  var OK_HOLE = { cx: -41.4, cy: -16.5, r: 13, rim: 14.75 };
+  var gloveCount = 0;
+  function makeGlove(parent) {
+    const id = `okhole${++gloveCount}`;
+    const mask = el("mask", { id, maskUnits: "userSpaceOnUse", x: -200, y: -200, width: 400, height: 400 }, el("defs", {}, parent));
+    el("rect", { x: -200, y: -200, width: 400, height: 400, fill: "#fff" }, mask);
+    const hole = el("circle", { cx: OK_HOLE.cx, cy: OK_HOLE.cy, r: 0, fill: "#000" }, mask);
+    const o = el("g", { fill: "none", stroke: INK, "stroke-linecap": "round", "stroke-linejoin": "round", mask: `url(#${id})` }, parent);
+    const f = el("g", { fill: "none", stroke: "#fff", "stroke-linecap": "round", "stroke-linejoin": "round", mask: `url(#${id})` }, parent);
+    const tubes = {};
+    for (const n of ORDER) tubes[n] = [el("path", { "stroke-width": DIGITS[n].w + 7 }, o), el("path", { "stroke-width": DIGITS[n].w }, f)];
+    el("rect", { x: -30, y: -36, width: 60, height: 52, rx: 22, fill: INK, "stroke-width": 7 }, o);
+    el("rect", { x: -34, y: 10, width: 68, height: 22, rx: 10, fill: INK, "stroke-width": 7 }, o);
+    el("rect", { x: -30, y: -36, width: 60, height: 52, rx: 22, fill: "#fff", stroke: "none" }, f);
+    const rim = el("circle", { cx: OK_HOLE.cx, cy: OK_HOLE.cy, r: OK_HOLE.rim, fill: "none", stroke: INK, "stroke-width": 3.5, opacity: 0 }, parent);
+    el("rect", { x: -34, y: 10, width: 68, height: 22, rx: 10, fill: ORANGE }, parent);
+    el("path", { d: "M-25 21H25", stroke: "#fff", "stroke-opacity": 0.5, "stroke-width": 3, "stroke-linecap": "round" }, parent);
+    const seam = el("path", { stroke: INK, "stroke-width": 2.6, "stroke-linecap": "round", fill: "none" }, parent);
+    const eyes = el("g", {}, parent);
+    el("circle", { cx: -11, cy: -10, r: 8.5, fill: "#fff", stroke: INK, "stroke-width": 2.5 }, eyes);
+    el("circle", { cx: 11, cy: -10, r: 8.5, fill: "#fff", stroke: INK, "stroke-width": 2.5 }, eyes);
+    const pupils = [el("circle", { r: 3.8, fill: INK }, eyes), el("circle", { r: 3.8, fill: INK }, eyes)];
+    const happy = el("path", { d: "M-17 -9q6 -6 12 0M5 -9q6 -6 12 0", fill: "none", stroke: INK, "stroke-width": 3, "stroke-linecap": "round" }, parent);
+    let spiralD = "";
+    for (let i = 0; i <= 44; i++) {
+      const a = i / 44 * Math.PI * 3.8, r = 0.5 + 6.3 * i / 44;
+      spiralD += `${i ? "L" : "M"}${(Math.cos(a) * r).toFixed(2)} ${(Math.sin(a) * r).toFixed(2)}`;
+    }
+    const dizzy = el("g", { opacity: 0 }, parent);
+    const spirals = [-11, 11].map((cx) => {
+      const g = el("g", {}, dizzy);
+      el("circle", { r: 8.5, fill: "#fff", stroke: INK, "stroke-width": 2.5 }, g);
+      el("path", { d: spiralD, fill: "none", stroke: INK, "stroke-width": 1.7, "stroke-linecap": "round" }, g);
+      return { g, cx };
+    });
+    const crossed = el("g", { opacity: 0 }, parent);
+    const crosses = [-11, 11].map((cx) => ({ cx, g: el("path", { d: "M-4.2 -4.2L4.2 4.2M4.2 -4.2L-4.2 4.2", stroke: INK, "stroke-width": 3, "stroke-linecap": "round", fill: "none" }, crossed) }));
+    return function draw(pose, { look = [0, 0], blink = 1, drag = 0, t = 0, mood = "", faceRot = 0 } = {}) {
+      const still2 = 1 - pose.ok;
+      const paths = {};
+      ORDER.forEach((n, i) => {
+        const p = pose[n];
+        const sway = Math.sin(t * 1.5 + i * 1.7) * 0.9 * still2;
+        const lag = (n === "thumb" ? 0.4 : 1) * drag * (n === "index" || n === "thumb" ? still2 : 1);
+        const d = tube(joints(DIGITS[n], p, [sway + lag * 0.35, lag * 0.6, lag * 0.9]).pts);
+        for (const e of tubes[n]) {
+          e.setAttribute("d", d);
+          e.setAttribute("opacity", p[5].toFixed(3));
+        }
+        paths[n] = d;
+      });
+      const { pts, th } = joints(DIGITS.index, pose.index), r = th * Math.PI / 180, q = pts[3], h = DIGITS.index.w / 2;
+      seam.setAttribute("d", `M${(q[0] - Math.cos(r) * h).toFixed(2)} ${(q[1] - Math.sin(r) * h).toFixed(2)}L${(q[0] + Math.cos(r) * h).toFixed(2)} ${(q[1] + Math.sin(r) * h).toFixed(2)}`);
+      seam.setAttribute("opacity", clamp((pose.ok - 0.7) / 0.3).toFixed(3));
+      const closed = clamp((pose.ok - 0.82) / 0.18);
+      hole.setAttribute("r", (OK_HOLE.r * closed).toFixed(2));
+      rim.setAttribute("opacity", closed.toFixed(3));
+      rim.setAttribute("r", (OK_HOLE.rim * (0.6 + 0.4 * closed)).toFixed(2));
+      const half = clamp(Math.abs(pose.ok - 0.5) * 2);
+      eyes.setAttribute("opacity", String(pose.ok < 0.5 ? 1 : 0));
+      happy.setAttribute("opacity", String(pose.ok < 0.5 ? 0 : 1));
+      happy.setAttribute("transform", `translate(0 -12) scale(1 ${half.toFixed(3)}) translate(0 12)`);
+      pupils[0].setAttribute("cx", (-11 + look[0]).toFixed(2));
+      pupils[1].setAttribute("cx", (11 + look[0]).toFixed(2));
+      for (const p of pupils) p.setAttribute("cy", (-10 + look[1]).toFixed(2));
+      eyes.setAttribute("transform", `translate(0 -10) scale(1 ${(blink * (pose.ok < 0.5 ? half : 1)).toFixed(3)}) translate(0 10)`);
+      dizzy.setAttribute("opacity", String(mood === "dizzy" ? 1 : 0));
+      crossed.setAttribute("opacity", String(mood === "out" ? 1 : 0));
+      if (mood === "out") crosses.forEach(({ cx, g }) => g.setAttribute("transform", `translate(${cx} -10) rotate(${faceRot.toFixed(1)})`));
+      if (mood) {
+        eyes.setAttribute("opacity", "0");
+        happy.setAttribute("opacity", "0");
+      }
+      if (mood === "dizzy") spirals.forEach(({ g, cx }, i) => g.setAttribute("transform", `translate(${cx} -10) rotate(${(t * 400 * (i ? -1 : 1) % 360).toFixed(1)})`));
+      return paths;
+    };
+  }
+
+  // src/lib/waldo/camera.ts
+  var CAMERA_AT = { x: 8, y: -41 };
+  var cameraCount = 0;
+  function sparkle(r) {
+    let d = "";
+    for (let i = 0; i < 8; i++) {
+      const a = i * Math.PI / 4 - Math.PI / 2, k = i % 2 ? r * 0.3 : r;
+      d += `${i ? "L" : "M"}${(Math.cos(a) * k).toFixed(2)} ${(Math.sin(a) * k).toFixed(2)}`;
+    }
+    return d + "Z";
+  }
+  function makeCamera(parent) {
+    const id = `waldolens${++cameraCount}`;
+    const g = el("g", { opacity: 0 }, parent);
+    const button = el("rect", { x: -19, y: -20.5, width: 11, height: 8, rx: 2.5, fill: ORANGE, stroke: INK, "stroke-width": 2.6 }, g);
+    el("rect", { x: 0, y: -21, width: 15, height: 9, rx: 3, fill: BUTTER, stroke: INK, "stroke-width": 3 }, g);
+    el("rect", { x: -27, y: -15, width: 54, height: 31, rx: 7, fill: BUTTER, stroke: INK, "stroke-width": 3.5 }, g);
+    el("path", { d: "M-25.2 8.5H-9M18 8.5H25.2", stroke: ORANGE, "stroke-width": 4.5, fill: "none" }, g);
+    const win = el("rect", { x: 15, y: -11, width: 9, height: 6.5, rx: 2, fill: "#fff", stroke: INK, "stroke-width": 2.2 }, g);
+    const clip = el("clipPath", { id }, el("defs", {}, g));
+    el("circle", { cx: 4, cy: 2, r: 8 }, clip);
+    el("circle", { cx: 4, cy: 2, r: 12, fill: "#fff", stroke: INK, "stroke-width": 3.5 }, g);
+    el("circle", { cx: 4, cy: 2, r: 8, fill: INK }, g);
+    el("circle", { cx: 4, cy: 2, r: 4.3, fill: "#3A3733" }, g);
+    el("circle", { cx: 1.2, cy: -1, r: 2.1, fill: "#fff", opacity: 0.9 }, g);
+    const glint = el("rect", { x: -2, y: -12, width: 4, height: 26, fill: "#fff", opacity: 0 }, el("g", { "clip-path": `url(#${id})` }, g));
+    const fx = el("g", { transform: "translate(19.5 -7.8)" }, g);
+    const bloom = el("circle", { r: 0, fill: "#fff", opacity: 0 }, fx);
+    const rays2 = Array.from({ length: 8 }, (_, i) => {
+      const a = (i * 45 - 67.5) * Math.PI / 180;
+      const ink = el("path", { stroke: INK, "stroke-width": 6, "stroke-linecap": "round", fill: "none", opacity: 0 }, fx);
+      const lit = el("path", { stroke: i % 2 ? "#fff" : BUTTER, "stroke-width": 3, "stroke-linecap": "round", fill: "none", opacity: 0 }, fx);
+      return { a, long: i % 2 ? 0.65 : 1, ink, lit };
+    });
+    const star = el("path", { fill: "#fff", stroke: INK, "stroke-width": 2.6, "stroke-linejoin": "round", opacity: 0 }, fx);
+    return function draw(s) {
+      const show = Math.max(0, s.show);
+      g.setAttribute("opacity", show > 0.01 ? "1" : "0");
+      if (show <= 0.01) return;
+      const drop = (1 - Math.min(1, show)) * 14;
+      g.setAttribute("transform", `translate(${CAMERA_AT.x} ${(CAMERA_AT.y + drop).toFixed(2)}) scale(${show.toFixed(4)})`);
+      button.setAttribute("transform", `translate(0 ${(clamp(s.press) * 3.4).toFixed(2)})`);
+      const f = clamp(s.flash), out = 1 - f;
+      win.setAttribute("fill", f > 0.04 ? "#FFF8D6" : "#fff");
+      bloom.setAttribute("r", (8 + 26 * out).toFixed(2));
+      bloom.setAttribute("opacity", (f * 0.7).toFixed(3));
+      for (const r of rays2) {
+        const r0 = 13 + 11 * out, r1 = r0 + (6 + 11 * f) * r.long;
+        const d = `M${(Math.cos(r.a) * r0).toFixed(2)} ${(Math.sin(r.a) * r0).toFixed(2)}L${(Math.cos(r.a) * r1).toFixed(2)} ${(Math.sin(r.a) * r1).toFixed(2)}`;
+        for (const p of [r.ink, r.lit]) {
+          p.setAttribute("d", d);
+          p.setAttribute("opacity", f.toFixed(3));
+        }
+      }
+      star.setAttribute("d", sparkle(5 + 15 * f));
+      star.setAttribute("transform", `rotate(${(12 + 30 * out).toFixed(1)})`);
+      star.setAttribute("opacity", clamp(f * 1.6).toFixed(3));
+      const k = clamp(s.glint);
+      glint.setAttribute("opacity", k > 0 && k < 1 ? ".9" : "0");
+      glint.setAttribute("transform", `translate(${(4 - 13 + 26 * k).toFixed(2)} 2) rotate(32)`);
+    };
+  }
+  var frontCount = 0;
+  function makeHeldCamera(parent) {
+    const drawCamera = makeCamera(parent);
+    const clipId = `waldofront${++frontCount}`;
+    el("rect", { x: -200, y: -200, width: 400, height: 175 }, el("clipPath", { id: clipId }, el("defs", {}, parent)));
+    const front = el("g", { fill: "none", "stroke-linecap": "round", "stroke-linejoin": "round", opacity: 0, "clip-path": `url(#${clipId})` }, parent);
+    const finger = [el("path", { stroke: INK, "stroke-width": DIGITS.index.w + 7 }, front), el("path", { stroke: "#fff", "stroke-width": DIGITS.index.w }, front)];
+    return function draw(s, index) {
+      drawCamera(s);
+      const holding = clamp(s.show) > 0.01;
+      front.setAttribute("opacity", holding ? "1" : "0");
+      if (holding) for (const p of finger) p.setAttribute("d", index);
+    };
+  }
+  function holdCamera(pose, s) {
+    const hold = clamp(s.show);
+    if (hold <= 0) return pose;
+    const held = mixPose(pose, POSES.camera, hold);
+    held.index[2] += 14 * clamp(s.press);
+    return held;
+  }
+
+  // src/lib/waldo/actor.ts
+  var GLOVE_BOX = "-72 -92 116 130";
+  var still = (pose) => ({ x: 0, y: 0, rot: 0, sx: 1, sy: 1, pose, blink: 1, look: [0, 0], mood: "" });
+  var LENGTH = { wave: 1.2, look: 3.2, poke: 2.4, panic: 4.2, peek: 1.2, snap: 2.8 };
+  var blinkAt = (t, a) => t > a && t < a + 0.2 ? 0.1 + 0.9 * Math.abs((t - a - 0.1) / 0.1) : 1;
+  var ROUTINES = {
+    wave(u) {
+      const f = still(POSES.palm);
+      const deg = u < 0.25 ? -14 * smooth(u / 0.25) : u < 0.75 ? lerp(-14, 12, smooth((u - 0.25) / 0.5)) : 12 * (1 - smooth((u - 0.75) / 0.25));
+      f.rot = deg;
+      f.look = [-1, -1.5];
+      f.blink = blinkAt(u, 0.82);
+      return f;
+    },
+    look(u) {
+      const f = still(POSES.relaxed);
+      const side = Math.sin(u * Math.PI * 2);
+      f.rot = -9 * side;
+      f.look = [-3.2 * side, -1.4];
+      f.blink = blinkAt(u, 0.47);
+      const hmm = bump(clamp((u - 0.62) / 0.3));
+      if (hmm > 0) f.pose = mixPose(POSES.relaxed, POSES.point, hmm);
+      return f;
+    },
+    poke(u) {
+      const f = still(POSES.point);
+      f.look = [-2, 2.5];
+      if (u > 0.3 && u <= 0.4) {
+        const k = smooth((u - 0.3) / 0.1);
+        f.rot = -8 * k;
+        f.x = 3 * k;
+        f.y = 7 * k;
+        f.sx = 1 + 0.04 * k;
+        f.sy = 1 - 0.06 * k;
+      } else if (u > 0.4 && u <= 0.47) {
+        const k = (u - 0.4) / 0.07, e = k * k;
+        f.rot = lerp(-8, 4, e);
+        f.x = lerp(3, -3, e);
+        f.y = lerp(7, -9, e);
+        f.sx = lerp(1.04, 0.92, e);
+        f.sy = lerp(0.94, 1.12, e);
+      } else if (u > 0.47 && u < 0.75) {
+        const k = (u - 0.47) / 0.28, d = Math.exp(-5 * k) * Math.cos(k * 16);
+        f.rot = 4 * d;
+        f.x = -3 * d;
+        f.y = -9 * d;
+        f.sx = 1 + 0.1 * d;
+        f.sy = 1 - 0.12 * d;
+        f.blink = k < 0.25 ? 0.15 + 3.4 * k : 1;
+      }
+      return f;
+    },
+    panic(u) {
+      if (u < 0.52) {
+        const f2 = still(POSES.point);
+        const tap = Math.max(0, Math.sin(u * 40)) * 0.5;
+        f2.y = -tap * 2;
+        f2.look = [-2.2, -1];
+        f2.blink = blinkAt(u, 0.3);
+        return f2;
+      }
+      const f = still(POSES.palm);
+      f.mood = "out";
+      if (u < 0.6) {
+        const k = (u - 0.52) / 0.08, j = Math.sin(k * Math.PI);
+        f.x = 42 * smooth(k);
+        f.y = 98 * smooth(k) - 30 * j;
+        f.rot = 40 * smooth(k);
+        f.sx = 1 + 0.18 * j;
+        f.sy = 1 - 0.14 * j;
+      } else if (u < 0.92) {
+        const k = (u - 0.6) / 0.32;
+        f.x = 42 + Math.sin(k * 60) * 1.4 * (1 - k);
+        f.y = 98;
+        f.rot = 40 + Math.sin(k * 50) * 3 * (1 - k);
+        f.sx = f.sy = 0.95;
+      } else {
+        const k = smooth((u - 0.92) / 0.08);
+        f.x = 42 * (1 - k);
+        f.y = 98 * (1 - k);
+        f.rot = 40 * (1 - k);
+        f.sx = f.sy = lerp(0.95, 1, k);
+        f.mood = k > 0.5 ? "" : "out";
+        f.pose = mixPose(POSES.palm, POSES.point, k);
+      }
+      return f;
+    },
+    peek(u) {
+      const f = still(POSES.open);
+      f.blink = blinkAt(u, 0.7);
+      f.rot = Math.sin(u * Math.PI * 2) * 2;
+      return f;
+    },
+    snap(u) {
+      const f = still(POSES.camera);
+      const cam = { show: 1, press: 0, flash: 0, glint: 0 };
+      f.rot = Math.sin(u * Math.PI * 2) * 2.5;
+      f.look = [0.8, -1.4];
+      f.blink = blinkAt(u, 0.86);
+      if (u > 0.36 && u <= 0.4) {
+        const k = smooth((u - 0.36) / 0.04);
+        cam.press = k;
+        f.sx = 1 + 0.03 * k;
+        f.sy = 1 - 0.05 * k;
+      } else if (u > 0.4 && u < 0.56) {
+        const k = (u - 0.4) / 0.16, w = (1 - k) * Math.cos(k * 14);
+        cam.flash = 1 - easeOut(k);
+        cam.press = clamp(1 - k * 3);
+        cam.glint = clamp((u - 0.4) / 0.12);
+        f.sx = 1 + 0.03 * w;
+        f.sy = 1 - 0.05 * w;
+        f.blink = Math.min(1, 0.1 + k * 3);
+      }
+      f.cam = cam;
+      return f;
+    }
+  };
+  var Actor = class {
+    #svg;
+    #draw;
+    #g;
+    /** His camera, made only for a routine that holds it. */
+    #camera;
+    #o;
+    #raf = 0;
+    #t0 = 0;
+    #once = -1;
+    #look = null;
+    #last = 0;
+    #rot = 0;
+    #drag = 0;
+    #dragV = 0;
+    #pose;
+    #nextBlink = 0;
+    constructor(svg, o) {
+      this.#o = o;
+      this.#svg = svg;
+      svg.setAttribute("viewBox", GLOVE_BOX);
+      svg.style.overflow = "visible";
+      this.#g = el("g", {}, svg);
+      this.#draw = makeGlove(this.#g);
+      this.#camera = ROUTINES[o.routine](0, 0).cam ? makeHeldCamera(this.#g) : null;
+      this.#pose = copyPose(ROUTINES[o.routine](0, 0).pose);
+      this.restart();
+    }
+    /** Starts the routine over, as when a hidden part of the page shows him again. */
+    restart() {
+      const o = this.#o;
+      this.#t0 = performance.now() + (o.delay ?? 0) * 1e3 - (o.phase ?? 0) * 1e3;
+      this.#once = -1;
+      this.#frame(performance.now());
+      if (o.sleep) this.play();
+    }
+    /** Runs his frames. The host calls it while he is on screen. */
+    play() {
+      if (this.#raf || this.#o.calm) return;
+      const loop = (now) => {
+        if (this.#frame(now) && this.#o.sleep) {
+          this.#raf = 0;
+          return;
+        }
+        this.#raf = requestAnimationFrame(loop);
+      };
+      this.#raf = requestAnimationFrame(loop);
+    }
+    /** Stops his frames. He holds still where he is. */
+    pause() {
+      cancelAnimationFrame(this.#raf);
+      this.#raf = 0;
+    }
+    /** Plays the routine once more, now: the bar glove's wave as the box opens. */
+    once() {
+      this.#once = performance.now();
+      this.play();
+    }
+    /** Points his eyes at a spot, in glove units off his face. Null lets the routine lead. */
+    lookAt(look) {
+      this.#look = look;
+    }
+    /** Points his eyes at a spot on screen, however the page has turned him. */
+    lookAtScreen(x, y) {
+      const m = this.#svg.getScreenCTM();
+      if (!m) return;
+      const p = new DOMPoint(x, y).matrixTransform(m.inverse());
+      const dx = p.x, dy = p.y + 10, n = Math.hypot(dx, dy) || 1, k = Math.min(1, n / 40) * 3.3;
+      this.#look = [dx / n * k, dy / n * k];
+    }
+    /** Draws one frame. True once his plays are over and he idles. */
+    #frame(now) {
+      const o = this.#o, len = o.every || LENGTH[o.routine];
+      const dt = this.#last ? clamp((now - this.#last) / 1e3, 0, 0.05) : 0;
+      this.#last = now;
+      let t;
+      if (this.#once >= 0) {
+        t = (now - this.#once) / 1e3;
+        if (t > len) this.#once = -1;
+      } else t = (now - this.#t0) / 1e3;
+      const done = !!o.count && t >= o.count * len;
+      let u;
+      if (o.calm) u = 0;
+      else if (this.#once >= 0) u = clamp(t / len);
+      else u = t < 0 || done ? 0 : t % len / len;
+      const f = ROUTINES[o.routine](u, t);
+      const idle = this.#once < 0 && (t < 0 || done);
+      if (idle && !o.calm) {
+        if (now > this.#nextBlink) this.#nextBlink = now + 2400 + Math.random() * 2600;
+        f.blink = Math.min(f.blink, this.#nextBlink - now < 200 ? 0.1 + 0.9 * Math.abs((this.#nextBlink - now - 100) / 100) : 1);
+      }
+      this.#pose = dt ? mixPose(this.#pose, f.pose, 1 - Math.exp(-dt * 16)) : copyPose(f.pose);
+      const w = dt ? (f.rot - this.#rot) / dt : 0;
+      this.#rot = f.rot;
+      [this.#drag, this.#dragV] = spring(this.#drag, this.#dragV, clamp(w * 0.05, -14, 14), 140, 14, dt || 0.016);
+      this.#g.setAttribute("transform", `translate(${f.x.toFixed(2)} ${f.y.toFixed(2)}) translate(0 24) rotate(${f.rot.toFixed(2)}) scale(${f.sx.toFixed(4)} ${f.sy.toFixed(4)}) translate(0 -24)`);
+      const pose = this.#camera && f.cam ? holdCamera(this.#pose, f.cam) : this.#pose;
+      const paths = this.#draw(pose, { look: this.#look ?? f.look, blink: f.blink, drag: o.calm ? 0 : this.#drag, t: o.calm ? 0 : now / 1e3, mood: f.mood, faceRot: -f.rot });
+      if (this.#camera && f.cam) this.#camera(f.cam, paths.index);
+      return idle && t >= 0 && Math.abs(this.#drag) < 0.05;
+    }
+    /** Stops and takes him off the svg. */
+    destroy() {
+      this.pause();
+      this.#g.remove();
+    }
+  };
+
+  // src/lib/waldo/clock.ts
+  var STOP = /* @__PURE__ */ Symbol("stop");
+  var quiet = (p) => p.catch((e) => {
+    if (e !== STOP) throw e;
+  });
+  function freeTween(ms, fn, ease = easeOut) {
+    return new Promise((resolve) => {
+      const t0 = performance.now();
+      const step = (now) => {
+        const k = ms > 0 ? clamp((now - t0) / ms) : 1;
+        fn(ease(k));
+        if (k < 1) requestAnimationFrame(step);
+        else resolve();
+      };
+      requestAnimationFrame(step);
+    });
+  }
+  var Clock = class {
+    /** The current run. Null until the first begins. */
+    run = null;
+    /** Fast-forward to this checkpoint. */
+    ff;
+    /** Milliseconds skipped while fast-forwarding, for a run clock on screen. */
+    skipped = 0;
+    calm;
+    tempo;
+    #onTween;
+    constructor({ ff = null, calm = false, tempo = 1, onTween = () => {
+    } } = {}) {
+      this.ff = ff;
+      this.calm = calm;
+      this.tempo = tempo;
+      this.#onTween = onTween;
+    }
+    /** Starts a new run and stops the last one. */
+    begin() {
+      this.stopRun();
+      this.run = { stopped: false, pending: /* @__PURE__ */ new Set() };
+      return this.run;
+    }
+    /** True while a run is going. */
+    get running() {
+      return !!this.run && !this.run.stopped;
+    }
+    /** How many waits and tweens the current run has pending. */
+    get pending() {
+      return this.run && !this.run.stopped ? this.run.pending.size : 0;
+    }
+    wait(ms) {
+      const me = this.run;
+      if (!me || me.stopped) return Promise.reject(STOP);
+      if (this.ff || ms <= 0) {
+        this.skipped += this.ff ? ms : 0;
+        return Promise.resolve();
+      }
+      return new Promise((resolve, reject) => {
+        const cancel = () => {
+          clearTimeout(t);
+          reject(STOP);
+        };
+        const t = setTimeout(() => {
+          me.pending.delete(cancel);
+          resolve();
+        }, ms);
+        me.pending.add(cancel);
+      });
+    }
+    tween(ms, fn, ease = easeOut) {
+      const me = this.run;
+      if (!me || me.stopped) return Promise.reject(STOP);
+      const dur = ms * this.tempo;
+      if (this.ff || this.calm || dur <= 0) {
+        if (this.ff) this.skipped += dur;
+        fn(ease(1));
+        this.#onTween();
+        return Promise.resolve();
+      }
+      this.#onTween();
+      return new Promise((resolve, reject) => {
+        const t0 = performance.now();
+        let raf = 0;
+        const cancel = () => {
+          cancelAnimationFrame(raf);
+          reject(STOP);
+        };
+        const step = (now) => {
+          const k = clamp((now - t0) / dur);
+          fn(ease(k));
+          if (k < 1) raf = requestAnimationFrame(step);
+          else {
+            me.pending.delete(cancel);
+            resolve();
+          }
+        };
+        me.pending.add(cancel);
+        raf = requestAnimationFrame(step);
+      });
+    }
+    /** Stops the current run: every pending wait and tween rejects with STOP. */
+    stopRun() {
+      const me = this.run;
+      if (!me || me.stopped) return;
+      me.stopped = true;
+      for (const cancel of me.pending) cancel();
+      me.pending.clear();
+    }
+    /** Marks a moment. Fast-forwarding stops here if it was the target. */
+    checkpoint(name) {
+      if (this.ff === name) this.ff = null;
+    }
+  };
+
+  // src/lib/waldo/director.ts
+  function keysOf(text = "") {
+    return text.replace(/^pressing\s*(key:)?\s*/i, "").trim() || "key";
+  }
+  var Director = class {
+    /** The tool the model is running now, if any. */
+    busyTool = "";
+    /** The last tool it ran. */
+    lastTool = "";
+    /** True while an act plays. */
+    acting = false;
+    #w;
+    #o;
+    #seq = 0;
+    #thinkT;
+    constructor(waldo, o) {
+      this.#w = waldo;
+      this.#o = o;
+    }
+    /**
+     * Plays an act. landed() fires when the hand gets there, which lets the
+     * real act go ahead. Resolves true when it finished, false when a newer
+     * act took over.
+     */
+    async act(m, landed) {
+      this.stopThinking();
+      const mine = ++this.#seq;
+      this.acting = true;
+      const { moves, clock } = this.#w;
+      clock.begin();
+      const T = m.at ?? null;
+      try {
+        switch (T ? m.kind : "") {
+          case "press":
+            await moves.moveTo(T);
+            await moves.press(T, { onImpact: landed });
+            break;
+          case "type":
+            await moves.moveTo(T);
+            await moves.press(T, { onImpact: landed });
+            await moves.type(clamp(m.ms || 400, 200, 4e3));
+            break;
+          case "key":
+            await moves.moveTo(T);
+            await moves.key(keysOf(m.text), landed);
+            break;
+          case "scroll":
+            await moves.moveTo(T, { pose: "palm" });
+            landed();
+            await moves.swipe((m.dy || 0) > 0 ? -1 : 1);
+            break;
+          case "drag":
+            await moves.moveTo(T);
+            await moves.carry(m.to ?? null, landed);
+            break;
+          default:
+            await moves.comeIn();
+            if (m.kind === "app") {
+              landed();
+              await moves.wave();
+            } else if (m.kind === "type") {
+              await moves.nod(landed);
+              await moves.type(clamp(m.ms || 400, 200, 4e3));
+            } else if (m.kind === "key") await moves.key(keysOf(m.text), landed);
+            else await moves.nod(landed);
+        }
+      } catch (e) {
+        if (e !== STOP) throw e;
+      } finally {
+        landed();
+      }
+      if (mine !== this.#seq) return false;
+      this.acting = false;
+      if (!this.busyTool) this.maybeThink();
+      return true;
+    }
+    /** The act is on another screen: he goes out of sight here. */
+    away() {
+      this.stopThinking();
+      this.acting = false;
+      const { moves, clock, geometry } = this.#w;
+      clock.begin();
+      void quiet(moves.retreat(geometry.home(), 380));
+    }
+    /** A tool call starts. While the model looks, he looks too. */
+    busy(tool) {
+      this.busyTool = tool || "tool";
+      this.lastTool = this.busyTool;
+      clearTimeout(this.#thinkT);
+      if (!this.#o.free() || this.busyTool !== "see") return;
+      const mind = this.#w.mind;
+      if (mind.on && mind.settled) mind.setMode("look");
+      else if (!mind.on && !this.acting) this.think("look");
+    }
+    /** The tool call is over. After a look he reads, else he thinks again soon. */
+    idle() {
+      this.busyTool = "";
+      const mind = this.#w.mind;
+      if (mind.on && mind.settled && mind.mode === "look") mind.setMode("read");
+      else if (!mind.on) this.maybeThink();
+    }
+    /** A screenshot is taken: out comes the camera. shot is the area, when it is not the whole screen. */
+    shutter(shot = null) {
+      if (!this.#o.free()) return;
+      const { moves, geometry } = this.#w, { w, h } = geometry.size();
+      const aim = shot ? { x: shot.x + shot.w / 2, y: shot.y + shot.h / 2 } : { x: w / 2, y: h / 2 };
+      const whole = !shot || shot.w >= w * 0.96 && shot.h >= h * 0.96;
+      void quiet(moves.snap({ aim, shot: whole ? null : shot }));
+    }
+    /** Thinks after a short pause, unless a tool call or an act comes first. */
+    maybeThink(delay = 380) {
+      clearTimeout(this.#thinkT);
+      this.#thinkT = setTimeout(() => {
+        if (!this.acting && !this.busyTool) this.think(this.lastTool === "see" ? "read" : "drum");
+      }, delay);
+    }
+    think(first = "drum") {
+      const mind = this.#w.mind;
+      if (mind.on || !this.#o.free()) return;
+      void mind.start(first, { lookingStill: () => this.busyTool === "see" });
+    }
+    stopThinking() {
+      clearTimeout(this.#thinkT);
+      this.#w.mind.stop();
+    }
+    /** A hard stop opens: he backs off out of sight. It closes: he thinks again. */
+    gate(open) {
+      this.stopThinking();
+      const { moves, clock, geometry } = this.#w;
+      clock.begin();
+      if (open) void quiet(moves.retreat(geometry.home(), 420));
+      else this.maybeThink(600);
+    }
+    /** Stopped: he bounces off dazed and goes. From the panic edge, he is yanked away. */
+    stop(fromPanic = false) {
+      this.stopThinking();
+      const { moves, clock, geometry } = this.#w;
+      clock.begin();
+      if (fromPanic) void quiet(moves.panicRecoil());
+      else void quiet((async () => {
+        await moves.recoil({ dazed: true });
+        await moves.retreat(geometry.home(), 600);
+      })());
+    }
+    /** Paused: he steps back with his palm up, and waits for play. */
+    pause() {
+      this.stopThinking();
+      const { moves, clock, hand, geometry } = this.#w, { w, h } = geometry.size();
+      clock.begin();
+      hand.look = { x: w / 2, y: h / 2 };
+      void moves.setPose("palm", 260);
+      void quiet(moves.goTo(geometry.rest(), 480, easeOut));
+    }
+    /** Play: he carries on, and thinks again once the model's next call ends. */
+    play() {
+      const { moves, hand } = this.#w;
+      hand.mood = "";
+      void moves.setPose("open", 220);
+      if (!this.busyTool && !this.acting) this.maybeThink(300);
+    }
+    /** The session ends: he goes out of sight. */
+    end() {
+      this.stopThinking();
+      this.busyTool = "";
+      this.acting = false;
+      const { moves, clock, geometry } = this.#w;
+      clock.begin();
+      void quiet(moves.retreat(geometry.home(), 420));
+    }
+    /** Puts him back home at once, ready for the next session. */
+    reset() {
+      const { hand, geometry, clock } = this.#w;
+      clock.begin();
+      Object.assign(hand, geometry.home(), { sx: 1, sy: 1, bob: 0, mood: "", pose: copyPose(POSES.open), taps: [0, 0, 0] });
+      this.#w.kick();
+    }
+  };
+
+  // src/lib/waldo/fx.ts
+  function spawn(layer, cls, at, ms) {
+    const e = document.createElement("span");
+    e.className = cls;
+    e.style.left = `${at.x}px`;
+    e.style.top = `${at.y}px`;
+    layer.appendChild(e);
+    setTimeout(() => e.remove(), ms);
+    return e;
+  }
+  function rays(parent, n, offset) {
+    for (let i = 0; i < n; i++) {
+      const line = document.createElement("i");
+      line.style.setProperty("--a", `${i * (360 / n) + offset}deg`);
+      parent.appendChild(line);
+    }
+  }
+  var Fx = class {
+    layers;
+    constructor(layers) {
+      this.layers = layers;
+    }
+    /** The ring a press leaves. */
+    ripple(T) {
+      spawn(this.layers.under, "waldo-ripple", T, 700);
+    }
+    /** Lines that fly out on impact. */
+    burst(T) {
+      rays(spawn(this.layers.over, "waldo-burst", T, 650), 8, 22.5);
+    }
+    /** The panic stop: two shockwaves and a bigger burst. */
+    panicBurst(T) {
+      spawn(this.layers.under, "waldo-panic-wave", T, 800);
+      spawn(this.layers.under, "waldo-panic-wave w2", T, 800);
+      rays(spawn(this.layers.over, "waldo-panic-burst", T, 750), 12, 15);
+    }
+    /** A keycap pops off the fingertip with the key on it, and floats away. */
+    keycap(T, label, delay = 0) {
+      const e = spawn(this.layers.over, "waldo-keycap", T, 900 + delay);
+      e.textContent = label;
+      if (delay) e.style.animationDelay = `${delay}ms`;
+    }
+    /** Speed lines beside the palm, the way the page moves. dir 1 is down. */
+    streaks(T, dir) {
+      const e = spawn(this.layers.under, "waldo-streaks", T, 520);
+      e.style.setProperty("--dir", String(dir < 0 ? -1 : 1));
+      for (let i = 0; i < 3; i++) e.appendChild(document.createElement("i"));
+    }
+    /** The camera's flash: the edge of the scene lights up. */
+    flash() {
+      const e = document.createElement("span");
+      e.className = "waldo-flash";
+      this.layers.frame.appendChild(e);
+      setTimeout(() => e.remove(), 600);
+    }
+    /** Viewfinder corners snap onto what he shot. */
+    viewfinder(r) {
+      const e = spawn(this.layers.over, "waldo-viewfinder", r, 900);
+      e.style.width = `${r.w}px`;
+      e.style.height = `${r.h}px`;
+      for (let i = 0; i < 4; i++) e.appendChild(document.createElement("i"));
+    }
+  };
+  function keyLabel(chord) {
+    const MAP = {
+      cmd: "\u2318",
+      command: "\u2318",
+      shift: "\u21E7",
+      alt: "\u2325",
+      option: "\u2325",
+      opt: "\u2325",
+      ctrl: "\u2303",
+      control: "\u2303",
+      fn: "fn",
+      return: "\u21A9",
+      enter: "\u21A9",
+      tab: "\u21E5",
+      esc: "esc",
+      escape: "esc",
+      delete: "\u232B",
+      backspace: "\u232B",
+      forwarddelete: "\u2326",
+      space: "space",
+      up: "\u2191",
+      down: "\u2193",
+      left: "\u2190",
+      right: "\u2192",
+      home: "\u2196",
+      end: "\u2198",
+      pageup: "\u21DE",
+      pagedown: "\u21DF"
+    };
+    return chord.trim().split("+").map((k) => {
+      const key = k.trim().toLowerCase();
+      if (MAP[key]) return MAP[key];
+      return key.length === 1 ? key.toUpperCase() : key;
+    }).join("");
+  }
+
+  // src/lib/waldo/moves.ts
+  var TYPE_ORDER = [2, 1, 0, 1];
+  var Moves = class {
+    #puppet;
+    #time;
+    #fx;
+    #geo;
+    #kick;
+    #typed = 0;
+    #snapping = false;
+    constructor(puppet, time, fx, geo, kick = () => {
+    }) {
+      this.#puppet = puppet;
+      this.#time = time;
+      this.#fx = fx;
+      this.#geo = geo;
+      this.#kick = kick;
+    }
+    get #hand() {
+      return this.#puppet.hand;
+    }
+    /** Point from below right, like an arm from off screen. */
+    aimRot(T) {
+      const R = this.#geo.reach();
+      return clamp(Math.atan2(T.x - R.x, -(T.y - R.y)), -1.5, 0.3);
+    }
+    /** Where the hand goes so the fingertip lands on T. */
+    placeFor(T, rot) {
+      const hand = this.#hand, tip = fingertip(POSES.point);
+      const c = Math.cos(rot), s = Math.sin(rot);
+      return { x: T.x - (tip.x * c - tip.y * s) * hand.sc, y: T.y - (tip.x * s + tip.y * c) * hand.sc };
+    }
+    /** True while he is out of sight past the right edge. */
+    get offstage() {
+      return this.#hand.x > this.#geo.size().w - 10;
+    }
+    setPose(to, ms = 220, ease = easeOut) {
+      const hand = this.#hand;
+      const from = copyPose(hand.pose), want = typeof to === "string" ? POSES[to] : to;
+      return quiet(this.#time.tween(ms, (k) => {
+        hand.pose = mixPose(from, want, k);
+      }, ease));
+    }
+    goTo(p, ms, ease = swing) {
+      const hand = this.#hand;
+      const from = { x: hand.x, y: hand.y, rot: hand.rot };
+      return this.#time.tween(ms, (k) => {
+        hand.x = lerp(from.x, p.x, k);
+        hand.y = lerp(from.y, p.y, k);
+        hand.rot = lerp(from.rot, p.rot, k);
+      }, ease);
+    }
+    /** Quick over short hops, never slow over long ones. */
+    travel(p) {
+      const hand = this.#hand;
+      return clamp(Math.hypot(p.x - hand.x, p.y - hand.y) * 0.3, 190, 440);
+    }
+    /** Reaches so the fingertip lands on T. ms defaults to the distance. */
+    moveTo(T, { ms, pose = "point" } = {}) {
+      const rot = this.aimRot(T);
+      this.#hand.look = T;
+      const p = { ...this.placeFor(T, rot), rot };
+      const dur = ms ?? this.travel(p);
+      void this.setPose(pose, Math.min(dur, 240));
+      return this.goTo(p, dur);
+    }
+    /** Into the corner if he is out of sight, so a key press has a hand to show it. */
+    async comeIn() {
+      if (this.offstage) await this.goTo(this.#geo.rest(), 340, easeOut);
+    }
+    /** Back to waiting, or out of sight. */
+    retreat(to = this.#geo.rest(), ms = 520) {
+      const { w, h } = this.#geo.size();
+      this.#hand.look = { x: w / 2, y: h / 2 };
+      void this.setPose("open", 300);
+      return this.goTo(to, ms, easeOut);
+    }
+    /**
+     * A click with some personality: wind-up, a stretched jab past the target,
+     * a squash and a burst on impact, then a wobbly spring back. With bonk, he
+     * stops at the impact: the button pushed back.
+     */
+    async press(T, { onImpact, bonk = false } = {}) {
+      const hand = this.#hand, time = this.#time;
+      const c = Math.cos(hand.rot), s = Math.sin(hand.rot);
+      const x0 = hand.x, y0 = hand.y, r0 = hand.rot;
+      const along = (d) => {
+        hand.x = x0 + s * d;
+        hand.y = y0 - c * d;
+      };
+      await time.tween(140, (k) => {
+        along(-20 * k);
+        hand.rot = r0 - 0.14 * k;
+        hand.sx = 1 + 0.07 * k;
+        hand.sy = 1 - 0.09 * k;
+      });
+      await time.tween(75, (k) => {
+        along(-20 + 31 * k);
+        hand.rot = r0 - 0.14 + 0.18 * k;
+        hand.sx = 1.07 - 0.17 * k;
+        hand.sy = 0.91 + 0.25 * k;
+      }, (k) => k * k);
+      hand.blink = 0.12;
+      this.#fx.burst(T);
+      this.#fx.ripple(T);
+      onImpact?.();
+      await time.tween(70, (k) => {
+        hand.sx = 0.9 + 0.26 * k;
+        hand.sy = 1.16 - 0.32 * k;
+      });
+      if (bonk) {
+        Object.assign(hand, { sx: 1, sy: 1, blink: 1 });
+        return;
+      }
+      await time.tween(480, (k) => {
+        const d = Math.exp(-5.2 * k) * Math.cos(k * 19);
+        along(11 * d);
+        hand.rot = r0 + 0.04 * (1 - k) + 0.12 * d;
+        hand.sx = 1 + 0.15 * d;
+        hand.sy = 1 - 0.17 * d;
+        hand.blink = Math.min(1, 0.12 + k * 4);
+      }, linear);
+      Object.assign(hand, { x: x0, y: y0, rot: r0, sx: 1, sy: 1, blink: 1 });
+    }
+    /** A nod of the whole hand: the fallback for an act with no spot to point at. */
+    async nod(onImpact) {
+      const hand = this.#hand, y0 = hand.y;
+      await this.#time.tween(80, (k) => {
+        hand.y = y0 + 7 * k;
+        hand.sy = 1 - 0.07 * k;
+      });
+      onImpact?.();
+      await this.#time.tween(170, (k) => {
+        hand.y = y0 + 7 * (1 - k);
+        hand.sy = 0.93 + 0.07 * k;
+      });
+    }
+    /**
+     * A key press: a short wind-up, then a jab of the pointing finger into the
+     * key, and a keycap pops off the fingertip with the key on it. It lands in
+     * 80 ms, as fast as a nod. text holds one chord or several: "cmd+s, return".
+     */
+    async key(text, onImpact) {
+      const hand = this.#hand, time = this.#time, y0 = hand.y;
+      const chords = text.split(",").map((k) => k.trim()).filter(Boolean).slice(0, 3);
+      void this.setPose("point", 60);
+      await time.tween(35, (k) => {
+        hand.y = y0 - 5 * k;
+        hand.sx = hand.sy = 1 + 0.04 * k;
+      });
+      await time.tween(45, (k) => {
+        hand.y = y0 - 5 + 13 * k;
+        hand.sx = hand.sy = 1.04 - 0.1 * k;
+      }, (k) => k * k);
+      onImpact?.();
+      const f = fingertip(POSES.point), tip = this.#puppet.toScene(f.x, f.y);
+      chords.forEach((chord, i) => this.#fx.keycap({ x: tip.x, y: tip.y - 8 }, keyLabel(chord), i * 140));
+      await time.tween(260, (k) => {
+        const d = Math.exp(-5 * k) * Math.cos(k * 15);
+        hand.y = y0 + 8 * d;
+        hand.sx = hand.sy = 1 - 0.06 * d;
+      }, linear);
+      Object.assign(hand, { y: y0, sx: 1, sy: 1 });
+    }
+    /** One finger dips and lifts, as on a key. The next finger in turn goes next. */
+    #tap() {
+      const hand = this.#hand, i = TYPE_ORDER[this.#typed++ % TYPE_ORDER.length];
+      return quiet(this.#time.tween(95, (k) => {
+        const v = bump(k);
+        hand.taps[i] = v;
+        hand.bob = 2.5 + 1.6 * v;
+      }, linear));
+    }
+    /**
+     * Typing for ms milliseconds while the app types for real: the fingers
+     * take turns tapping, a dozen taps a second at most, so it reads at any speed.
+     */
+    async type(ms) {
+      const hand = this.#hand, time = this.#time;
+      if (time.calm || time.ff) return;
+      void this.setPose("relaxed", 120);
+      const t0 = performance.now();
+      try {
+        while (performance.now() - t0 < ms - 60) {
+          void this.#tap();
+          await time.wait(Math.min(85, ms));
+        }
+        await time.wait(90);
+      } finally {
+        hand.taps = [0, 0, 0];
+        hand.bob = 0;
+      }
+    }
+    /** Types text into node at about cps characters a second, a tap for each, behind a caret. */
+    async typeInto(node, text, { cps = 26, caretClass = "caret" } = {}) {
+      const hand = this.#hand;
+      node.textContent = "";
+      const txt = document.createTextNode("");
+      const caret = document.createElement("span");
+      caret.className = caretClass;
+      node.append(txt, caret);
+      void this.setPose("relaxed", 120);
+      try {
+        for (let i = 1; i <= text.length; i++) {
+          txt.data = text.slice(0, i);
+          if (text[i - 1] !== " ") void this.#tap();
+          await this.#time.wait(1e3 / cps * (0.55 + Math.random() * 0.9));
+        }
+      } finally {
+        hand.taps = [0, 0, 0];
+        hand.bob = 0;
+        caret.remove();
+      }
+    }
+    /** Scrolling: two strokes of the palm the way the page moves, with speed lines. dir 1 is down. */
+    async swipe(dir) {
+      const hand = this.#hand, y0 = hand.y;
+      this.#fx.streaks(this.#puppet.palm(), dir);
+      for (let i = 0; i < 2; i++) {
+        await this.#time.tween(150, (k) => {
+          hand.y = y0 + dir * 28 * k;
+        });
+        await this.#time.tween(130, (k) => {
+          hand.y = y0 + dir * 28 * (1 - k);
+        });
+      }
+    }
+    /** A drag, once he is on its start: he grabs, carries to Z, and lets go. */
+    async carry(Z, onGrab) {
+      const hand = this.#hand;
+      await this.setPose("fist", 110);
+      const f = fingertip(POSES.fist);
+      this.#fx.ripple(this.#puppet.toScene(f.x, f.y));
+      onGrab?.();
+      if (Z) {
+        const rot = this.aimRot(Z);
+        hand.look = Z;
+        await this.goTo({ ...this.placeFor(Z, rot), rot }, 420, easeOut);
+        this.#fx.ripple(Z);
+      }
+      await this.setPose("open", 200);
+    }
+    async wave() {
+      const hand = this.#hand;
+      await this.setPose("palm", 200);
+      const r0 = hand.rot;
+      await this.#time.tween(950, (k) => {
+        hand.rot = r0 + Math.sin(k * Math.PI * 4) * 0.24;
+      }, linear);
+      hand.rot = r0;
+    }
+    /** He bounces off: refused by a panel, or stopped. Dazed gives him crossed eyes. */
+    async recoil({ dazed = false } = {}) {
+      const hand = this.#hand;
+      const c = Math.cos(hand.rot), s = Math.sin(hand.rot);
+      const x0 = hand.x, y0 = hand.y, r0 = hand.rot;
+      void this.setPose("open", 150);
+      if (dazed) hand.mood = "out";
+      await this.#time.tween(520, (k) => {
+        hand.x = x0 - s * 54 * easeOut(k);
+        hand.y = y0 + c * 54 * easeOut(k);
+        hand.rot = r0 + Math.sin(k * 16) * 0.14 * (1 - k);
+      }, linear);
+    }
+    /** The panic stop: a startled jump with crossed eyes, a whip of the hose, and a yank out of sight. */
+    async panicRecoil() {
+      const hand = this.#hand;
+      const x0 = hand.x, y0 = hand.y, r0 = hand.rot;
+      void this.setPose("palm", 90);
+      hand.mood = "out";
+      this.#puppet.whip(14);
+      if (!this.offstage) this.#fx.burst({ x: x0, y: y0 });
+      await this.#time.tween(115, (k) => {
+        const j = Math.sin(k * Math.PI);
+        hand.x = x0 - 26 * k;
+        hand.y = y0 - 34 * j;
+        hand.rot = r0 - 0.28 * k;
+        hand.sx = 1 + 0.22 * j;
+        hand.sy = 1 - 0.18 * j;
+      }, easeOut);
+      const x1 = hand.x, y1 = hand.y, r1 = hand.rot, H = this.#geo.home();
+      await this.#time.tween(430, (k) => {
+        const e = k * k * (3 - 2 * k);
+        hand.x = lerp(x1, H.x, e);
+        hand.y = lerp(y1, H.y, e) + Math.sin(k * Math.PI * 3) * 14 * (1 - k);
+        hand.rot = lerp(r1, H.rot, e) + Math.sin(k * 20) * 0.22 * (1 - k);
+        hand.sx = 1 - 0.14 * Math.sin(k * Math.PI);
+        hand.sy = 1 + 0.16 * Math.sin(k * Math.PI);
+      }, linear);
+      hand.sx = 1;
+      hand.sy = 1;
+    }
+    /** The OK sign lands with a little boing. */
+    async okPop() {
+      const hand = this.#hand;
+      await this.setPose("ok", 520, backOut);
+      await this.#time.tween(460, (k) => {
+        const d = Math.exp(-6 * k) * Math.sin(k * 17);
+        hand.sx = 1 + 0.16 * d;
+        hand.sy = 1 + 0.16 * d;
+      }, linear);
+      hand.sx = hand.sy = 1;
+    }
+    /** Dizzy: spiral eyes, stars round his head, and a woozy sway. */
+    async dizzy(ms = 2200) {
+      const hand = this.#hand, r0 = hand.rot;
+      hand.mood = "dizzy";
+      void this.setPose("open", 200);
+      try {
+        await this.#time.tween(ms, (k) => {
+          hand.rot = r0 + Math.sin(k * ms / 130) * 0.22 * Math.min(1, (1 - k) * 5);
+        }, linear);
+      } finally {
+        hand.mood = "";
+        hand.rot = r0;
+      }
+    }
+    /** He has had enough: crossed eyes, he flops over, and then pulls himself together. */
+    async flop() {
+      const hand = this.#hand, r0 = hand.rot, y0 = hand.y;
+      hand.mood = "out";
+      void this.setPose("fist", 220);
+      try {
+        await this.#time.tween(460, (k) => {
+          hand.rot = r0 + 1.1 * k + Math.sin(k * 9) * 0.08 * (1 - k);
+          hand.y = y0 + 18 * k;
+        }, backOut);
+        await this.#time.wait(900);
+        await this.#time.tween(420, (k) => {
+          hand.rot = lerp(r0 + 1.1, r0, k);
+          hand.y = lerp(y0 + 18, y0, k);
+        });
+      } finally {
+        hand.mood = "";
+      }
+      await this.setPose("open", 200);
+    }
+    /** His half of a high five. Outside any run, so it never stops a demo. */
+    async highFive() {
+      const hand = this.#hand;
+      this.#fx.burst(this.#puppet.palm());
+      hand.blink = 0.1;
+      this.#kick();
+      await freeTween(460, (k) => {
+        const d = Math.exp(-5 * k) * Math.sin(k * 18);
+        hand.sx = 1 + 0.15 * d;
+        hand.sy = 1 - 0.15 * d;
+      }, linear);
+      Object.assign(hand, { sx: 1, sy: 1, blink: 1 });
+    }
+    /**
+     * A screenshot: out pops his tiny camera, his index pushes the shutter,
+     * the flash fires and lights the edge of the screen, he winces at his own
+     * flash, the lens glints, and the camera goes away. shot is the area he
+     * captured, framed by a viewfinder when it is not the whole scene. About
+     * 0.8 seconds. A second shot while the camera is out just fires again.
+     */
+    async snap({ aim, shot = null, onFlash } = {}) {
+      const hand = this.#hand, cam = hand.camera, time = this.#time;
+      const fire = () => {
+        cam.flash = 1;
+        this.#fx.flash();
+        if (shot) this.#fx.viewfinder(shot);
+        hand.blink = 0.1;
+        onFlash?.();
+      };
+      if (this.#snapping) {
+        fire();
+        return;
+      }
+      this.#snapping = true;
+      if (aim) hand.look = aim;
+      try {
+        await time.tween(200, (k) => {
+          cam.show = k;
+        }, backOut);
+        await time.tween(60, () => {
+        });
+        await time.tween(70, (k) => {
+          cam.press = k;
+          hand.sx = 1 + 0.03 * k;
+          hand.sy = 1 - 0.05 * k;
+        });
+        fire();
+        void quiet(time.tween(320, (k) => {
+          cam.glint = k;
+        }, linear));
+        await time.tween(380, (k) => {
+          cam.flash = 1 - k;
+          cam.press = clamp(1 - k * 3);
+          hand.sx = 1 + 0.03 * (1 - k) * Math.cos(k * 14);
+          hand.sy = 1 - 0.05 * (1 - k) * Math.cos(k * 14);
+          hand.blink = Math.min(1, 0.1 + k * 3);
+        }, easeOut);
+        await time.tween(170, (k) => {
+          cam.show = 1 - k;
+        }, (k) => k * k);
+      } catch (e) {
+        if (e !== STOP) throw e;
+        const from = cam.show;
+        this.#kick();
+        await freeTween(140, (k) => {
+          cam.show = from * (1 - k);
+          cam.flash *= 1 - k;
+        });
+      } finally {
+        Object.assign(cam, { show: 0, press: 0, flash: 0, glint: 0 });
+        hand.sx = 1;
+        hand.sy = 1;
+        this.#snapping = false;
+      }
+    }
+  };
+
+  // src/lib/waldo/stars.ts
+  function starPath(r) {
+    let d = "";
+    for (let i = 0; i < 10; i++) {
+      const a = -Math.PI / 2 + i * Math.PI / 5, k = i % 2 ? r * 0.41 : r;
+      d += `${i ? "L" : "M"}${(Math.cos(a) * k).toFixed(2)} ${(Math.sin(a) * k).toFixed(2)}`;
+    }
+    return d + "Z";
+  }
+  function makeStars(parent, size = 5.6) {
+    const g = el("g", { opacity: 0 }, parent);
+    const d = starPath(size);
+    const stars = [0, 1, 2].map(() => el("path", { d, fill: "#FFC83D", stroke: INK, "stroke-width": size * 0.23, "stroke-linejoin": "round" }, g));
+    return (now, cx, cy, rx, show) => {
+      g.setAttribute("opacity", show ? "1" : "0");
+      if (!show) return;
+      stars.forEach((p, i) => {
+        const a = now / 260 + i * Math.PI * 2 / 3, depth = (Math.sin(a) + 1) / 2;
+        p.setAttribute("transform", `translate(${(cx + Math.cos(a) * rx).toFixed(2)} ${(cy + Math.sin(a) * rx * 0.3).toFixed(2)}) scale(${(0.65 + 0.45 * depth).toFixed(3)})`);
+        p.setAttribute("opacity", (0.45 + 0.55 * depth).toFixed(3));
+      });
+    };
+  }
+
+  // src/lib/waldo/puppet.ts
+  function newHand(at, sc) {
+    return {
+      x: at.x,
+      y: at.y,
+      rot: at.rot,
+      sc,
+      sx: 1,
+      sy: 1,
+      pose: copyPose(POSES.open),
+      look: { x: at.x - 400, y: at.y - 200 },
+      eyes: null,
+      blink: 1,
+      bob: 0,
+      mood: "",
+      taps: [0, 0, 0],
+      camera: { show: 0, press: 0, flash: 0, glint: 0 }
+    };
+  }
+  var Puppet = class {
+    hand;
+    #o;
+    #armG;
+    #arm;
+    #handG;
+    #drawGlove;
+    /** His camera, and his index again in front of it, on the shutter. */
+    #drawCamera;
+    #ticks;
+    #drawStars;
+    #marks = [0, 0, 0];
+    #before = [0, 0, 0];
+    #motion;
+    constructor(svg, o) {
+      this.#o = o;
+      this.#armG = el("g", { class: "arm" }, svg);
+      const shadows = o.shadow ? [46, 36].map((w) => el("path", { fill: "none", stroke: "rgb(60, 25, 10)", "stroke-opacity": 0.06, "stroke-width": w, "stroke-linecap": "round", "stroke-linejoin": "round", transform: "translate(0 12)" }, this.#armG)) : [];
+      this.#arm = [
+        ...shadows,
+        el("path", { fill: "none", stroke: INK, "stroke-width": 31, "stroke-linecap": "round", "stroke-linejoin": "round" }, this.#armG),
+        el("path", { fill: "none", stroke: ORANGE, "stroke-width": 24, "stroke-linecap": "round", "stroke-linejoin": "round" }, this.#armG),
+        el("path", { fill: "none", stroke: RIB, "stroke-width": 24, "stroke-dasharray": "3 12", "stroke-opacity": 0.55 }, this.#armG)
+      ];
+      this.#handG = el("g", { class: "hand" }, svg);
+      this.#drawGlove = makeGlove(this.#handG);
+      this.#drawCamera = makeHeldCamera(this.#handG);
+      const ticks = el("g", { stroke: INK, "stroke-width": 2.6, "stroke-linecap": "round", fill: "none" }, this.#handG);
+      this.#ticks = TAPPERS.map(() => [el("path", {}, ticks), el("path", {}, ticks)]);
+      this.#drawStars = makeStars(this.#handG, 13);
+      this.hand = newHand(o.start, o.sc ?? 0.8);
+      this.#motion = { t: performance.now(), px: this.hand.x, py: this.hand.y, drag: 0, dragV: 0, amp: 0, ampV: 0 };
+    }
+    /** True while the fingers or the hose still move after the hand stopped. */
+    get settling() {
+      const m = this.#motion;
+      return Math.abs(m.amp) > 0.03 || Math.abs(m.drag) > 0.03 || this.#marks.some((v) => v > 0);
+    }
+    /** Shakes the hose, as when he is yanked away. */
+    whip(amp) {
+      this.#motion.amp = Math.max(this.#motion.amp, amp);
+    }
+    /** Draws one frame. */
+    render(now, { shake = 0, stare = null, wide = false } = {}) {
+      const hand = this.hand, motion = this.#motion;
+      const dt = clamp((now - motion.t) / 1e3, 1e-3, 0.05);
+      motion.t = now;
+      const out = hand.mood === "out";
+      const jit = out ? 0 : shake;
+      const jx = Math.sin(now * 0.058) * 5 * jit, jy = Math.cos(now * 0.073) * 4 * jit, jr = Math.sin(now * 0.065) * 0.045 * jit;
+      const { sc } = hand, x = hand.x + jx, y = hand.y + hand.bob + jy, rot = hand.rot + jr;
+      const c = Math.cos(rot), s = Math.sin(rot);
+      const vx = (hand.x - motion.px) / dt, vy = (hand.y - motion.py) / dt;
+      motion.px = hand.x;
+      motion.py = hand.y;
+      const side = c * vx + s * vy;
+      motion.dragV += ((clamp(-side * 0.018, -18, 18) - motion.drag) * 140 - motion.dragV * 15) * dt;
+      motion.drag += motion.dragV * dt;
+      const wantAmp = Math.max(clamp(Math.hypot(vx, vy) * 6e-3, 0, 9), 9.5 * jit);
+      motion.ampV += ((wantAmp - motion.amp) * 60 - motion.ampV * 7) * dt;
+      motion.amp += motion.ampV * dt;
+      this.#handG.setAttribute("transform", `translate(${x.toFixed(2)} ${y.toFixed(2)}) rotate(${(rot * 180 / Math.PI).toFixed(3)}) scale(${(sc * hand.sx).toFixed(4)} ${(sc * hand.sy).toFixed(4)})`);
+      const target = stare && !out ? stare : hand.look;
+      const lx0 = target.x - x, ly0 = target.y - y;
+      const lx = c * lx0 + s * ly0, ly = -s * lx0 + c * ly0, n = Math.hypot(lx, ly) || 1, k = Math.min(1, n / 50) * 3.3;
+      const look = stare && !out ? [lx / n * k, ly / n * k] : hand.eyes || [lx / n * k, ly / n * k];
+      let pose = holdCamera(hand.pose, hand.camera);
+      if (hand.taps.some((v) => v > 0)) pose = tapPose(pose, hand.taps);
+      const paths = this.#drawGlove(pose, { look, blink: wide && !out ? 1 : hand.blink, drag: motion.drag, t: now / 1e3, mood: hand.mood, faceRot: -rot * 180 / Math.PI });
+      this.#drawCamera(hand.camera, paths.index);
+      this.#drawTicks(pose, dt);
+      this.#drawStars(now, 0, -54, 46, hand.mood === "dizzy");
+      const A = this.#o.anchor(), N = this.#o.samples ?? 44;
+      const wx = x - 30 * s * sc, wy = y + 30 * c * sc;
+      const P = [[A.x, A.y], [A.x - 190, A.y + 14], [wx - s * 130, wy + c * 130], [wx, wy]];
+      let d = "";
+      for (let i = 0; i <= N; i++) {
+        const u = i / N;
+        const bx = bez(P[0][0], P[1][0], P[2][0], P[3][0], u), by = bez(P[0][1], P[1][1], P[2][1], P[3][1], u);
+        const tx = bezD(P[0][0], P[1][0], P[2][0], P[3][0], u), ty = bezD(P[0][1], P[1][1], P[2][1], P[3][1], u);
+        const tl = Math.hypot(tx, ty) || 1;
+        const wob = motion.amp * Math.sin(Math.PI * u) * Math.sin(2 * Math.PI * (u * 1.6 - now / 1e3 * 2.4));
+        d += `${i ? "L" : "M"}${(bx - ty / tl * wob).toFixed(2)} ${(by + tx / tl * wob).toFixed(2)}`;
+      }
+      for (const e of this.#arm) e.setAttribute("d", d);
+    }
+    /** Two short marks pop off a fingertip as it taps, then fade, in glove units. */
+    #drawTicks(pose, dt) {
+      const taps = this.hand.taps, marks = this.#marks, before = this.#before;
+      TAPPERS.forEach((n, i) => {
+        if (taps[i] > 0.7 && before[i] <= 0.7) marks[i] = 1;
+        before[i] = taps[i];
+        marks[i] = Math.max(0, marks[i] - dt * 3.6);
+        const life = marks[i];
+        const lines = this.#ticks[i];
+        if (life <= 0) {
+          for (const line of lines) line.setAttribute("opacity", "0");
+          return;
+        }
+        const D = DIGITS[n], { pts, th } = joints(D, pose[n]), q = pts[3];
+        lines.forEach((line, j) => {
+          const a = (th + (j ? 38 : -38)) * Math.PI / 180, ux = Math.sin(a), uy = -Math.cos(a);
+          const r0 = D.w / 2 + 4 + (1 - life) * 5, r1 = r0 + 9;
+          line.setAttribute("d", `M${(q[0] + ux * r0).toFixed(2)} ${(q[1] + uy * r0).toFixed(2)}L${(q[0] + ux * r1).toFixed(2)} ${(q[1] + uy * r1).toFixed(2)}`);
+          line.setAttribute("opacity", Math.min(1, life * 1.4).toFixed(3));
+        });
+      });
+    }
+    /** A point given in glove units, in the scene. */
+    toScene(gx, gy) {
+      const h = this.hand, c = Math.cos(h.rot), s = Math.sin(h.rot);
+      const lx = gx * h.sc * h.sx, ly = gy * h.sc * h.sy;
+      return { x: h.x + lx * c - ly * s, y: h.y + h.bob + lx * s + ly * c };
+    }
+    /** Where his palm is in the scene: the spot for a high five. */
+    palm() {
+      const hand = this.hand;
+      const c = Math.cos(hand.rot), s = Math.sin(hand.rot);
+      return { x: hand.x + 10 * s * hand.sc, y: hand.y - 10 * c * hand.sc };
+    }
+    /** Takes the arm and the glove back off the svg. */
+    remove() {
+      this.#armG.remove();
+      this.#handG.remove();
+    }
+  };
+
+  // src/lib/waldo/think.ts
+  var cloudCount = 0;
+  function makeCloud(layer) {
+    const id = `waldocloud${++cloudCount}`;
+    const root = document.createElement("div");
+    root.className = "waldo-thought";
+    root.innerHTML = `
+    <svg class="puff p1" style="left:-19px;top:-21px" width="18" height="18" viewBox="-9 -9 18 18">
+      <circle r="4.6" cx="1.6" cy="1.6" fill="${INK}"/><circle r="4.6" fill="#fff" stroke="${INK}" stroke-width="2.4"/>
+    </svg>
+    <svg class="puff p2" style="left:-37px;top:-44px" width="26" height="26" viewBox="-13 -13 26 26">
+      <circle r="7.4" cx="2.2" cy="2.2" fill="${INK}"/><circle r="7.4" fill="#fff" stroke="${INK}" stroke-width="2.4"/>
+    </svg>
+    <svg class="cloud" style="left:-140px;top:-112px" width="104" height="66" viewBox="0 0 104 66">
+      <defs><g id="${id}"><rect x="8" y="26" width="88" height="32" rx="16"/><circle cx="30" cy="30" r="17"/><circle cx="55" cy="21" r="19"/><circle cx="78" cy="30" r="15"/></g></defs>
+      <use href="#${id}" fill="${INK}" transform="translate(3 3)"/>
+      <use href="#${id}" fill="${INK}" stroke="${INK}" stroke-width="5" stroke-linejoin="round"/>
+      <use href="#${id}" fill="#fff"/>
+      <circle class="dot" cx="38" cy="41" r="4.6" fill="${INK}"/>
+      <circle class="dot" cx="53" cy="41" r="4.6" fill="${INK}"/>
+      <circle class="dot" cx="68" cy="41" r="4.6" fill="${INK}"/>
+    </svg>`;
+    layer.appendChild(root);
+    return { root, dots: Array.from(root.querySelectorAll(".dot")) };
+  }
+  function drumTaps(m) {
+    return [0, 1, 2].map((i) => {
+      const ph = ((m * 1.55 - i * 0.15) % 1 + 1) % 1;
+      return ph < 0.22 ? Math.sin(ph / 0.22 * Math.PI) : 0;
+    });
+  }
+  function drumPose(m) {
+    const P = copyPose(POSES.relaxed);
+    const beat = (m * 0.78 % 1 + 1) % 1, thumb = beat < 0.16 ? Math.sin(beat / 0.16 * Math.PI) : 0;
+    P.thumb[1] += 14 * thumb;
+    P.thumb[2] += 10 * thumb;
+    return P;
+  }
+  function hmmPose(m) {
+    const P = copyPose(POSES.point);
+    const wag = m < 1.1 ? Math.sin(m * Math.PI * 2 / 0.55) * Math.exp(-m * 0.6) : 0;
+    P.index[0] += 9 * wag;
+    P.index[1] += 4 * Math.abs(wag);
+    return P;
+  }
+  var Mind = class {
+    /** True from start() until stop(). */
+    on = false;
+    /** True once he has reached his spot. */
+    settled = false;
+    mode = "drum";
+    #hand;
+    #clock;
+    #moves;
+    #o;
+    #cloud;
+    #dots;
+    #base = null;
+    #t0 = 0;
+    #modeT = 0;
+    #eyes = [0, 0];
+    #blinkAt = 0;
+    #last = 0;
+    #checks = 0;
+    #lean = 0;
+    #tilt = 0;
+    constructor(hand, clock, moves, o) {
+      this.#hand = hand;
+      this.#clock = clock;
+      this.#moves = moves;
+      this.#o = o;
+      const { root, dots } = makeCloud(o.layer);
+      this.#cloud = root;
+      this.#dots = dots;
+    }
+    /**
+     * Goes to his spot and starts thinking. first is how he starts: look while
+     * the model looks, read after it has looked. lookingStill says whether the
+     * model still looks once he gets there, else he reads. By default it starts
+     * a new run, so a move in flight stops. A scripted host (the site's demo)
+     * passes fresh false to think inside its own run.
+     */
+    async start(first = "drum", { lookingStill = () => true, fresh = true } = {}) {
+      if (this.on) return;
+      if (fresh) this.#clock.begin();
+      this.on = true;
+      this.settled = false;
+      this.#checks = 0;
+      this.#last = 0;
+      this.#eyes = [0, 0];
+      this.#lean = 0;
+      this.#tilt = 0;
+      this.mode = first;
+      this.#o.onMode?.(first);
+      const hand = this.#hand;
+      hand.look = this.#o.center();
+      const spot = this.#o.spot();
+      try {
+        void this.#moves.setPose("open", 280);
+        await this.#moves.goTo(spot, clamp(Math.hypot(spot.x - hand.x, spot.y - hand.y) * 0.6, 360, 680), easeOut);
+      } catch (e) {
+        if (e !== STOP) throw e;
+        return;
+      }
+      if (!this.on) return;
+      const now = performance.now();
+      this.#base = spot;
+      this.settled = true;
+      this.#t0 = now;
+      this.#blinkAt = now + 900;
+      this.setMode(first === "look" && !lookingStill() ? "read" : first, now);
+    }
+    /** The spot he floats around while thinking. Null until he gets there. */
+    get base() {
+      return this.#base;
+    }
+    stop() {
+      if (!this.on) return;
+      this.on = false;
+      this.settled = false;
+      const hand = this.#hand;
+      hand.eyes = null;
+      hand.blink = 1;
+      hand.taps = [0, 0, 0];
+      hand.bob = 0;
+      this.showCloud(false);
+      this.#o.onMode?.(null);
+    }
+    setMode(mode, now = performance.now()) {
+      this.mode = mode;
+      this.#modeT = now;
+      this.#o.onMode?.(mode);
+      this.showCloud(mode === "drum" || mode === "hmm" || mode === "check");
+    }
+    /** The cloud shows while he drums, hmms, or checks in, and steps aside while he speaks. */
+    showCloud(on) {
+      this.#cloud.classList.toggle("on", on && this.on && !this.#o.speaking?.());
+    }
+    /** One frame of thinking. Runs before the puppet draws. alarm (0 to 1) pulls him toward a stop. */
+    frame(now, alarm = 0) {
+      const dt = this.#last ? clamp((now - this.#last) / 1e3, 0, 0.05) : 0;
+      this.#last = now;
+      if (!this.settled || !this.#base) {
+        this.#place();
+        return;
+      }
+      const hand = this.#hand, calm = this.#clock.calm, b = this.#base;
+      const t = (now - this.#t0) / 1e3, m = (now - this.#modeT) / 1e3;
+      const live = calm ? 0 : 1, ft = Math.floor(t * 10) / 10, ease = 1 - Math.exp(-dt * 6);
+      const toward = (v, to) => Math.abs(to - v) < 4e-3 ? to : lerp(v, to, ease);
+      this.#lean = toward(this.#lean, this.mode === "look" ? 1 : 0);
+      this.#tilt = toward(this.#tilt, this.mode === "hmm" ? 0.1 : 0);
+      hand.x = b.x + (Math.sin(ft * 1.1) * 2.5 - this.#lean * 10 + alarm * 22) * live;
+      hand.y = b.y + (Math.sin(ft * 2.2) * 4 - this.#lean * 8 - alarm * 12) * live;
+      hand.rot = b.rot + (Math.sin(ft * 1.5 + 0.6) * 0.05 + this.#tilt - this.#lean * 0.08 - alarm * 0.16) * live;
+      if (this.mode === "read" && m > 1.6) this.setMode("drum", now);
+      else if (this.mode === "drum" && m > 2.8) this.setMode("hmm", now);
+      else if (this.mode === "hmm" && m > 1.7) this.setMode(t > 8 && this.#checks < Math.floor(t / 9) ? "check" : "drum", now);
+      else if (this.mode === "check" && m > 1.4) {
+        this.#checks++;
+        this.setMode("drum", now);
+      }
+      let want = POSES.relaxed, lid = 1, taps = [0, 0, 0];
+      let eyes = [-2.5 + Math.sin(t * 0.7) * 0.8, -2.5 + Math.cos(t * 1.05) * 0.5];
+      const alarmed = alarm > 0.22;
+      if (alarmed) want = POSES.palm;
+      else switch (this.mode) {
+        case "look": {
+          const C = this.#o.center();
+          const dx = C.x - hand.x, dy = C.y - hand.y, n = Math.hypot(dx, dy) || 1;
+          const c = Math.cos(hand.rot), s = Math.sin(hand.rot);
+          eyes = [(c * dx + s * dy) / n * 3.2, (-s * dx + c * dy) / n * 3.2];
+          want = POSES.open;
+          break;
+        }
+        case "read": {
+          const line = Math.min(2, Math.floor(m / 0.5)), u = clamp((m - line * 0.5) / 0.5);
+          const across = u < 0.82 ? u / 0.82 : 1 - (u - 0.82) / 0.18;
+          eyes = [-3 + 6 * across, -1.6 + line * 1.5];
+          want = POSES.open;
+          break;
+        }
+        case "drum":
+          if (!calm) {
+            want = drumPose(m);
+            taps = drumTaps(m);
+          }
+          break;
+        case "hmm":
+          want = hmmPose(m);
+          eyes = [-2.9, -2.7];
+          lid = 0.6;
+          break;
+        case "check":
+          eyes = [0, 0.6];
+          if (m > 0.25 && m < 0.33 || m > 0.55 && m < 0.63) lid = 0.1;
+          break;
+      }
+      hand.pose = mixPose(hand.pose, want, 1 - Math.exp(-dt * 11));
+      hand.taps = taps;
+      const k = 1 - Math.exp(-dt * 9);
+      this.#eyes = [lerp(this.#eyes[0], eyes[0], k), lerp(this.#eyes[1], eyes[1], k)];
+      hand.eyes = this.#eyes;
+      if ((this.mode === "drum" || this.mode === "hmm") && now > this.#blinkAt) {
+        hand.blink = 0.1;
+        this.#blinkAt = now + 2200 + Math.random() * 2600;
+      }
+      hand.blink = Math.min(lid, hand.blink + dt * 7);
+      hand.bob = this.mode === "drum" && !alarmed && !calm ? Math.max(...taps) * 1.8 : 0;
+      this.#bounceDots(now);
+      this.#place();
+    }
+    /** The three dots bounce one after another, as a typing indicator does. */
+    #bounceDots(now) {
+      const calm = this.#clock.calm;
+      this.#dots.forEach((d, i) => {
+        const k = ((now / 1e3 - i * 0.16) / 1.15 % 1 + 1) % 1;
+        const up = calm ? 0 : k < 0.28 ? Math.sin(k / 0.28 * Math.PI / 2) : k < 0.62 ? Math.cos((k - 0.28) / 0.34 * Math.PI / 2) : 0;
+        d.setAttribute("cy", (41 - 5 * up).toFixed(2));
+        d.setAttribute("r", (4.6 * (1 + 0.12 * up)).toFixed(2));
+        d.setAttribute("opacity", calm ? ".7" : (0.32 + 0.68 * up).toFixed(3));
+      });
+    }
+    /** The cloud rides at the top left of the glove, at his size. */
+    #place() {
+      const hand = this.#hand;
+      const c = Math.cos(hand.rot), s = Math.sin(hand.rot), lx = -26 * hand.sc, ly = -58 * hand.sc;
+      const x = hand.x + lx * c - ly * s, y = hand.y + hand.bob + lx * s + ly * c;
+      this.#cloud.style.transform = `translate(${x.toFixed(1)}px, ${y.toFixed(1)}px) scale(${(hand.sc / 0.8).toFixed(3)})`;
+    }
+    /** Takes the cloud off the page. */
+    remove() {
+      this.#cloud.remove();
+    }
+  };
+
+  // src/lib/waldo/waldo.ts
+  var Waldo = class {
+    clock;
+    puppet;
+    hand;
+    fx;
+    moves;
+    mind;
+    geometry;
+    /** Draw every frame. The site sets it while the stage is on screen. */
+    alive;
+    /** False while he is scrolled out of view: his moves go on, and nothing is drawn. */
+    visible = true;
+    /** How near a stop the person's pointer is, 0 to 1: he leans toward it and trembles. */
+    alarm = 0;
+    /** Where that pointer is. */
+    alarmAt = null;
+    #o;
+    #looping = false;
+    #lastKick = 0;
+    #lastFrame = 0;
+    #blinkT;
+    #dead = false;
+    constructor(o) {
+      this.#o = o;
+      this.geometry = o.geometry;
+      this.alive = !!o.alive;
+      this.clock = new Clock({ ...o.clock, onTween: this.kick });
+      this.puppet = new Puppet(o.svg, { anchor: o.anchor, start: o.start ?? o.geometry.home(), sc: o.sc, samples: o.samples, shadow: o.shadow });
+      this.hand = this.puppet.hand;
+      this.fx = new Fx(o.layers);
+      this.moves = new Moves(this.puppet, this.clock, this.fx, o.geometry, this.kick);
+      this.mind = new Mind(this.hand, this.clock, this.moves, {
+        spot: o.thinkSpot,
+        center: () => {
+          const { w, h } = o.geometry.size();
+          return { x: w / 2, y: h / 2 };
+        },
+        layer: o.layers.over,
+        onMode: o.onMind,
+        speaking: o.speaking
+      });
+      if (o.blinks) this.#blinkLoop();
+      this.kick();
+    }
+    /** Wakes the frame loop. Every tween calls it as it starts. */
+    kick = () => {
+      this.#lastKick = performance.now();
+      if (!this.#looping && !this.#dead) {
+        this.#looping = true;
+        requestAnimationFrame(this.#frame);
+      }
+    };
+    #frame = (now) => {
+      if (this.#dead || !this.visible) {
+        this.#looping = false;
+        return;
+      }
+      const { mind, clock, puppet } = this;
+      const gap = mind.on && clock.pending === 0 && this.alarm < 0.02 && !this.alive ? 40 : 15;
+      if (now - this.#lastFrame >= gap) {
+        this.#lastFrame = now;
+        this.#o.beforeFrame?.(now);
+        if (mind.on) mind.frame(now, this.alarm);
+        const p = this.alarm;
+        puppet.render(now, { shake: p * p, stare: p > 0.06 ? this.alarmAt : null, wide: p > 0.12 });
+        this.#o.afterFrame?.(now);
+      }
+      const busy = this.alive || mind.on && !clock.calm || clock.pending > 0 || now - this.#lastKick < 900 || puppet.settling || this.alarm > 8e-3 || (this.#o.busy?.() ?? false);
+      if (busy) requestAnimationFrame(this.#frame);
+      else this.#looping = false;
+    };
+    /** Draws a frame now, as after the host moves him by hand. */
+    draw(now = performance.now()) {
+      this.puppet.render(now);
+      this.#o.afterFrame?.(now);
+    }
+    /** One blink. Outside any run, so it never stops a move. */
+    async blink() {
+      const hand = this.hand;
+      this.kick();
+      await freeTween(80, (k) => {
+        hand.blink = 1 - 0.9 * k;
+      });
+      await freeTween(120, (k) => {
+        hand.blink = 0.1 + 0.9 * k;
+      });
+    }
+    #blinkLoop() {
+      this.#blinkT = setTimeout(async () => {
+        const busy = this.mind.on || this.moves.offstage || !!this.hand.mood || this.clock.calm || this.hand.camera.show > 0;
+        if (!this.#dead && !busy) await this.blink();
+        if (!this.#dead) this.#blinkLoop();
+      }, 2200 + Math.random() * 2800);
+    }
+    /** Stops everything and takes him off the page. */
+    destroy() {
+      this.#dead = true;
+      clearTimeout(this.#blinkT);
+      this.clock.stopRun();
+      this.mind.stop();
+      this.mind.remove();
+      this.puppet.remove();
+    }
+  };
+
+  // src/lib/waldo/index.ts
+  var VERSION = 1;
+  return __toCommonJS(index_exports);
+})();
+</script>
+<!-- waldo-motion: end sha256=ce938d2ad3edd5fe -->
+<script>
+"use strict";
+(() => {
+  const post = (m) => { try { window.webkit.messageHandlers.waldo.postMessage(m); } catch (e) { /* a plain browser */ } };
+  const $ = (id) => document.getElementById(id);
+  const labels = { act: "Allow", see: "Allow" };
+  const done = { act: "Allowed", see: "Allowed" };
+
+  /** Pressed Allow and waiting for the switch: say so, and keep checking.
+   *  After a while, offer to start over. */
+  const asked = {};
+
+  function setStep(id, ok) {
+    const step = $(id), slot = step.querySelector(".state");
+    step.classList.toggle("done", ok);
+    if (ok) {
+      slot.innerHTML = `<span class="ok">${done[id]} ✓</span>`;
+    } else if (!slot.querySelector("button")) {
+      const b = document.createElement("button");
+      b.textContent = labels[id];
+      b.addEventListener("click", () => {
+        asked[id] = Date.now();
+        post({ t: id });
+        const w = document.createElement("span");
+        w.className = "waiting";
+        w.textContent = "Waiting for the switch…";
+        slot.append(" ", w);
+      });
+      slot.replaceChildren(b);
+    }
+  }
+
+  /** The AIs Waldo can run on. One that is ready is picked with a click.
+   *  With none ready, step 3 says what to do for Claude Code and Antigravity,
+   *  and the app notices when one arrives or is signed in. A key is the
+   *  last way, under "Use an API key instead". */
+  let shownAIs = "";
+  let activeAgentId = "claude";
+  let lastState = null;
+
+  const THINK_LABELS = { off: "Off", low: "Low", medium: "Medium", high: "High", xhigh: "Extra" };
+
+  function renderProviderControls(ais) {
+    const selected = ais.find((a) => a.id === activeAgentId) || ais[0];
+    if (!selected) return;
+    $("modelBarLabel").textContent = `${selected.brand} Model:`;
+    $("thinkingBarLabel").textContent = `${selected.brand} Thinking:`;
+    const canKey = selected.id !== "opencode" && !!selected.keyUrl;
+    $("setKeyBtn").style.display = canKey ? "" : "none";
+    $("setKeyBtn").textContent = selected.hasKey ? `${selected.brand} Key ✓` : `Set ${selected.brand} Key…`;
+    const models = selected.models || [];
+    $("modelPills").replaceChildren(...models.map((m) => {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      const isCurrent = (selected.model || "").toLowerCase() === (m.id || "").toLowerCase();
+      btn.className = "pill" + (isCurrent ? " on" : "");
+      btn.textContent = m.label || m.id;
+      btn.title = m.note ? `${m.label} (${m.id}): ${m.note}` : m.id;
+      btn.addEventListener("click", () => {
+        post({ t: "model", id: selected.id, model: m.id });
+      });
+      return btn;
+    }));
+    const curModelObj = models.find((m) => (m.id || "").toLowerCase() === (selected.model || "").toLowerCase());
+    const levels = Array.isArray(curModelObj && curModelObj.thinkingLevels)
+      ? curModelObj.thinkingLevels
+      : (Array.isArray(selected.thinkingLevels) ? selected.thinkingLevels : []);
+    const curThink = (selected.thinking || "off").toLowerCase();
+    const showThinking = levels.length > 0;
+    $("thinkingBarLabel").style.display = showThinking ? "" : "none";
+    $("thinkingPills").style.display = showThinking ? "inline-flex" : "none";
+    $("thinkingBar").style.display = (showThinking || canKey) ? "flex" : "none";
+    $("thinkingPills").replaceChildren(...levels.map((lv) => {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "pill" + (curThink === lv.toLowerCase() ? " on" : "");
+      btn.textContent = THINK_LABELS[lv.toLowerCase()] || lv;
+      btn.addEventListener("click", () => {
+        post({ t: "thinking", id: selected.id, thinking: lv });
+      });
+      return btn;
+    }));
+  }
+
+  /** With an AI running, the rest is choice. With none, it is the way to add a key. */
+  const moreWords = () => (lastState && lastState.looked && !(lastState.ais || []).some((a) => a.found) ? "Use an API key instead" : "Models and other AIs");
+
+  function setAIs(s) {
+    lastState = s;
+    const ais = s.ais || [];
+    if (s.agent && !ais.some((a) => a.id === activeAgentId)) {
+      activeAgentId = s.agent;
+    } else if (s.agent && shownAIs === "") {
+      activeAgentId = s.agent;
+    }
+    const key = JSON.stringify([s.agent, activeAgentId, ais]);
+    const current = ais.find((a) => a.id === s.agent);
+    $("ai").classList.toggle("done", !!current);
+    const slot = $("ai").querySelector(".state");
+    const own = ais.filter((a) => a.id === "claude" || a.id === "gemini");
+    const blocked = own.filter((a) => a.hasCli && !a.found && a.readyError);
+    const title = $("ai").querySelector("b");
+    if (current) {
+      title.textContent = `Running on ${current.name}`;
+      $("aiLine").textContent = !current.hasKey
+        ? "With the login you already have. No key needed."
+        : `${current.modelLabel || current.brand}, on your own API key.${current.id === "gemini" && s.spend ? ` ${s.spend}.` : ""}`;
+      const ok = document.createElement("span");
+      ok.className = "ok";
+      ok.textContent = `${current.brand} ✓`;
+      slot.replaceChildren(ok);
+    } else if (!s.looked) {
+      title.textContent = "Find your AI";
+      $("aiLine").textContent = "Looking for Claude Code and Antigravity on this Mac.";
+      slot.replaceChildren();
+    } else if (blocked.length) {
+      title.textContent = `Sign in to ${blocked.map((a) => a.name).join(" or ")}`;
+      $("aiLine").textContent = `${blocked.map((a) => a.readyError).join(" ")} Waldo checks again by himself.`;
+      const w = document.createElement("span");
+      w.className = "waiting";
+      w.textContent = "Waiting…";
+      slot.replaceChildren(w);
+    } else if (ais.some((a) => a.found)) {
+      title.textContent = "Pick an AI";
+      $("aiLine").textContent = "The one you picked cannot run now. Open the list below and pick another.";
+      slot.replaceChildren();
+    } else {
+      title.textContent = "Get Claude Code or Antigravity";
+      $("aiLine").textContent = "Waldo runs on the one you have, with your own login. Neither is on this Mac yet. Install one, sign in, and come back.";
+      if (!slot.querySelector("button")) {
+        slot.replaceChildren(...own.map((a) => {
+          const b = document.createElement("button");
+          b.textContent = a.id === "claude" ? "Get Claude Code" : "Get Antigravity";
+          b.addEventListener("click", () => post({ t: "get", id: a.id }));
+          return b;
+        }));
+      }
+    }
+    if (!$("others").classList.contains("on")) $("more").textContent = moreWords();
+    renderProviderControls(ais);
+    if (key === shownAIs) return;
+    shownAIs = key;
+    $("ais").replaceChildren(...ais.map((ai) => {
+      const b = document.createElement("button");
+      b.className = "ai" + (ai.id === s.agent ? " on" : "") + (ai.found ? "" : " missing");
+      const brand = document.createElement("b");
+      brand.textContent = ai.brand;
+      const via = document.createElement("small");
+      const levels = Array.isArray(ai.thinkingLevels) ? ai.thinkingLevels : [];
+      const thinkBadge = levels.length > 0 && ai.thinking && ai.thinking !== "off" ? ` · ${ai.thinkingLabel || ai.thinking}` : "";
+      via.textContent = ai.hasKey
+        ? `API key · ${ai.modelLabel || ai.model || "ready"}${thinkBadge}`
+        : ai.found
+          ? `${ai.name} · ${ai.modelLabel || ai.model}${thinkBadge}`
+          : ai.hasCli ? "Not ready" : (ai.id === "opencode" ? "Install OpenCode…" : "Set API key…");
+      b.append(brand, via);
+      b.title = !ai.found && ai.hasCli ? ai.readyError || `${ai.name} is not ready.` : ai.found
+        ? `Run tasks on ${ai.name} (${ai.modelLabel || ai.model}, thinking: ${ai.thinkingLabel || ai.thinking}). Shift-click to set or change API key.`
+        : `Click to paste a ${ai.brand} API key (or install ${ai.name}).`;
+      b.addEventListener("click", (e) => {
+        activeAgentId = ai.id;
+        shownAIs = "";
+        if (lastState) setAIs(lastState);
+        if (!ai.found && ai.hasCli && !e.shiftKey) {
+          post({ t: "check" });
+        } else if ((e.shiftKey && ai.id !== "opencode") || !ai.found) {
+          asked.ai = Date.now();
+          post({ t: ai.id === "opencode" ? "get" : "setKey", id: ai.id });
+        } else {
+          post({ t: "use", id: ai.id });
+        }
+      });
+      return b;
+    }));
+  }
+
+  $("setKeyBtn").addEventListener("click", () => {
+    post({ t: "setKey", id: activeAgentId || "gemini" });
+  });
+  $("more").addEventListener("click", () => {
+    const on = $("others").classList.toggle("on");
+    $("more").textContent = on ? "Show less" : moreWords();
+  });
+
+  window.welcome = (s) => {
+    setStep("act", !!s.act);
+    setStep("see", !!s.see);
+    for (const id of ["act", "see"]) {
+      const slow = !s[id] && asked[id] && Date.now() - asked[id] > 15000;
+      $(id).classList.toggle("slow", !!slow);
+    }
+    setAIs(s);
+    $("loginToggle").classList.toggle("on", !!s.login);
+    $("login").classList.toggle("done", !!s.login);
+    const ready = !!(s.act && s.see && s.agent);
+    $("go").disabled = !ready;
+    $("go").classList.toggle("pulse", ready);
+    $("title").textContent = ready ? "You're all set." : "Hands for every AI on your Mac.";
+    $("lead").textContent = ready
+      ? "Press control-option-W anywhere, or click Waldo in the menu bar, and type what you want."
+      : "Ask Waldo to do something, and he does it in your apps while you watch. Three things first.";
+  };
+
+  $("loginToggle").addEventListener("click", () => post({ t: "login" }));
+  document.querySelectorAll("[data-reset]").forEach((a) => a.addEventListener("click", () => {
+    for (const id of ["act", "see"]) asked[id] = Date.now();
+    post({ t: "reset" });
+  }));
+  $("go").addEventListener("click", () => post({ t: "ask" }));
+  // Waldo waves hello: the shared Waldo's small glove, as in his bar
+  if (window.WaldoMotion) {
+    const g = $("hello");
+    g.textContent = "";
+    g.classList.add("live");
+    new WaldoMotion.Actor(g, { routine: "wave", every: 1.4, count: 1, delay: .3, sleep: true, calm: matchMedia("(prefers-reduced-motion: reduce)").matches });
+  }
+  window.welcome({ act: false, see: false, agent: null, ais: [], looked: false, login: false });
+  post({ t: "ready" });
+})();
+</script>
+</body>
+</html>
