@@ -4074,7 +4074,7 @@ var WaldoMotion = (() => {
     renderReport(m.report || null);
     $("answerText").textContent = m.report ? "" : answer;
     $("answerText").style.display = m.report ? "none" : "";
-    $("pickerSpend").textContent = m.spend ? `Google, by Waldo's own count: ${m.spend}` : "";
+    $("pickerSpend").textContent = m.spend ? `Your Gemini key, by Waldo's own count: ${m.spend}` : "";
     const headMeta = [];
     if (m.via) headMeta.push(`via ${m.via}`);
     if (m.note) headMeta.push(m.note);

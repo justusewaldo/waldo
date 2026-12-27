@@ -196,52 +196,13 @@ fn use_agent(args: &[String]) -> ExitCode {
 }
 
 fn key_cmd(args: &[String]) -> ExitCode {
-    let Some(provider) = args.first() else {
-        println!("Bring Your Own Key (stored in {}, mode 0600):", harness::keys_file().display());
-        for a in Agent::ALL {
-            let Some(env_var) = a.key_env_vars().first() else { continue };
-            let st = match harness::api_key(a) {
-                Some(k) => format!("{} ({})", harness::mask_key(&k), harness::key_source(a).unwrap_or_else(|| "key".into())),
-                None => format!("none (env: {env_var}, get key: {})", a.key_url()),
-            };
-            println!("  {:<11} {:<15} {st}", a.id(), a.brand());
-        }
-        return ExitCode::SUCCESS;
-    };
-    let Some(agent) = Agent::parse(provider) else {
-        eprintln!("Unknown provider {provider}. Pick claude, gemini, openai, grok, groq, or openrouter.");
-        return ExitCode::from(2);
-    };
-    if agent.key_env_vars().is_empty() {
-        eprintln!("{} manages provider authentication itself over ACP. {}", agent.name(), agent.sign_in());
-        return ExitCode::from(2);
-    }
-    let Some(val) = args.get(1) else {
-        match harness::api_key(agent) {
-            Some(k) => println!("{}: {} ({})", agent.brand(), harness::mask_key(&k), harness::key_source(agent).unwrap_or_else(|| "key".into())),
-            None => println!("{}: no API key set.", agent.brand()),
-        }
-        return ExitCode::SUCCESS;
-    };
-    if matches!(val.as_str(), "--clear" | "clear" | "remove" | "delete" | "off" | "none") {
-        match harness::clear_key(agent) {
-            Ok(true) => println!("Cleared saved API key for {}.", agent.brand()),
-            Ok(false) => println!("No saved API key was stored for {}.", agent.brand()),
-            Err(e) => {
-                eprintln!("{e}");
-                return ExitCode::from(1);
-            }
-        }
-        return ExitCode::SUCCESS;
-    }
-    match harness::set_key(agent, val) {
-        Ok(()) => {
-            let model = agent.resolve_model(None, true);
-            println!("Saved API key for {} ({}). Model: {model}.", agent.brand(), harness::mask_key(val));
+    match waldo_runtime::keys::command(args) {
+        Ok(said) => {
+            println!("{said}");
             ExitCode::SUCCESS
         }
-        Err(e) => {
-            eprintln!("{e}");
+        Err(why) => {
+            eprintln!("{why}");
             ExitCode::from(1)
         }
     }

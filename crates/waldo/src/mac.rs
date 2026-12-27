@@ -97,7 +97,9 @@ fn status() {
     } else {
         println!("Traces:            off. No screenshots are kept. `waldo traces on` records every run in full.");
     }
-    println!("Google spend:      {}. `waldo budget`", spend::load().line());
+    if harness::stored_key(Agent::Gemini).is_some() {
+        println!("Your Gemini key:   {}, by Waldo's own count. `waldo budget`", spend::load().line());
+    }
     if state::bypassed() {
         println!("Bypass mode:       ON (hard stops do not ask)");
     } else {
@@ -467,9 +469,9 @@ fn use_agent(args: &[String]) -> ExitCode {
                 } else if a == Agent::OpenCode {
                     format!("not configured. {}", a.sign_in())
                 } else if a.has_cli() {
-                    format!("not configured. Set key: `waldo key {} <KEY>` or get CLI: {}", a.id(), a.install_url())
+                    format!("not configured. Get its command: {1}. Or add a key: `waldo key {0} -`", a.id(), a.install_url())
                 } else {
-                    format!("not configured. Set key: `waldo key {} <KEY>` ({})", a.id(), a.key_url())
+                    format!("not configured. Add a key: `waldo key {} -` ({})", a.id(), a.key_url())
                 }
             });
             println!(
@@ -572,82 +574,23 @@ fn use_agent(args: &[String]) -> ExitCode {
     ExitCode::from(2)
 }
 
-/// `waldo key [PROVIDER] [KEY|--clear]`: manage Bring-Your-Own-Key API keys.
+/// `waldo key [PROVIDER] [-|--clear]`: a key of the person's own, if they want
+/// one. See [`waldo_runtime::keys::command`].
 fn key_cmd(args: &[String]) -> ExitCode {
-    let Some(provider) = args.first() else {
-        println!("Bring Your Own Key (stored in {}, mode 0600):", harness::keys_file().display());
-        for a in Agent::ALL {
-            let Some(env_var) = a.key_env_vars().first() else { continue };
-            let status = match harness::api_key(a) {
-                Some(k) => {
-                    let src = harness::key_source(a).unwrap_or_else(|| "key".into());
-                    format!("{} ({src})", harness::mask_key(&k))
-                }
-                None => format!("none (env: {env_var}, get key: {})", a.key_url()),
-            };
-            println!("  {:<11} {:<15} {status}", a.id(), a.brand());
-        }
-        println!("\nSet a key:   waldo key <claude|gemini|openai|grok|groq|openrouter> <API_KEY>");
-        println!("Clear a key: waldo key <provider> --clear");
-        return ExitCode::SUCCESS;
-    };
-    let Some(agent) = Agent::parse(provider) else {
-        eprintln!("Unknown provider {provider}. Pick claude, gemini, openai, grok, groq, or openrouter.");
-        return ExitCode::from(2);
-    };
-    if agent.key_env_vars().is_empty() {
-        eprintln!("{} manages provider authentication itself over ACP. {}", agent.name(), agent.sign_in());
-        return ExitCode::from(2);
-    }
-    let Some(val) = args.get(1) else {
-        match harness::api_key(agent) {
-            Some(k) => {
-                let src = harness::key_source(agent).unwrap_or_else(|| "key".into());
-                println!("{}: {} ({src})", agent.brand(), harness::mask_key(&k));
-            }
-            None => {
-                println!("{}: no API key set. Run `waldo key {} <KEY>` or get one at {}", agent.brand(), agent.id(), agent.key_url());
-            }
-        }
-        return ExitCode::SUCCESS;
-    };
-    if matches!(val.as_str(), "--clear" | "clear" | "remove" | "delete" | "off" | "none") {
-        match harness::clear_key(agent) {
-            Ok(true) => println!("Cleared saved API key for {}.", agent.brand()),
-            Ok(false) => println!("No saved API key was stored for {}.", agent.brand()),
-            Err(e) => {
-                eprintln!("{e}");
-                return ExitCode::from(1);
-            }
-        }
-        return ExitCode::SUCCESS;
-    }
-    match harness::set_key(agent, val) {
-        Ok(()) => {
-            // Automatically select this provider if none was chosen or the previous choice wasn't ready.
-            if harness::chosen().map(|a| !a.is_ready()).unwrap_or(true) {
-                let _ = harness::choose(agent);
-            }
-            let model = agent.resolve_model(None, true);
-            let thinking = agent.resolve_thinking(None);
-            println!(
-                "Saved API key for {} ({}). Tasks on {} use {model} (thinking: {}) via direct in-process API.",
-                agent.brand(),
-                harness::mask_key(val),
-                agent.id(),
-                thinking.id()
-            );
+    match waldo_runtime::keys::command(args) {
+        Ok(said) => {
+            println!("{said}");
             ExitCode::SUCCESS
         }
-        Err(e) => {
-            eprintln!("{e}");
+        Err(why) => {
+            eprintln!("{why}");
             ExitCode::from(1)
         }
     }
 }
 
-/// `waldo budget [MONTH] [--job N]`: what Waldo has spent on Google this
-/// month, and the limits he stops at, in US dollars.
+/// `waldo budget [MONTH] [--job N]`: what Waldo has spent on the person's own
+/// Gemini key this month, and the limits he stops at, in US dollars.
 fn budget_cmd(args: &[String]) -> ExitCode {
     let money = |w: Option<&String>| w.and_then(|w| w.trim_start_matches("US").trim_start_matches('$').parse::<f64>().ok()).filter(|n| n.is_finite() && *n >= 0.0);
     let (mut month, mut job) = (None, None);
@@ -666,14 +609,15 @@ fn budget_cmd(args: &[String]) -> ExitCode {
         i = at + 1;
     }
     let s = if month.is_some() || job.is_some() { spend::set_limits(month, job) } else { spend::load() };
-    println!("Spent on Google:   {}, by Waldo's own count", s.line());
-    println!("Month limit:       {}. Waldo makes no more Google calls after it.", spend::dollars(s.month_limit));
+    println!("Your Gemini key:   {}, by Waldo's own count", s.line());
+    println!("Month limit:       {}. Waldo makes no more calls on the key after it.", spend::dollars(s.month_limit));
     if s.job_limit > 0.0 {
         println!("Job limit:         {}. A job that reaches it asks you before it goes on.", spend::dollars(s.job_limit));
     } else {
         println!("Job limit:         none");
     }
-    println!("\nThese are estimates from Google's list prices. For a hard stop, set a spend cap on your own Google project, in Google AI Studio.");
+    println!("\nWaldo counts his own calls, from Google's list prices. Google's bill is the real one. Change the limits with `waldo budget 25 --job 2`.");
+    println!("This covers a Gemini key only. Runs on a Claude Code or Antigravity login use that plan, and other providers' keys have no limit here. Set one with the provider.");
     ExitCode::SUCCESS
 }
 

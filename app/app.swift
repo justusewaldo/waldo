@@ -265,14 +265,16 @@ struct Grants: Equatable {
     var ais: [AI] = []
     /// Waldo has looked at which AIs are here and signed in, at least once.
     var looked = false
-    /// What Waldo has spent on Google this month, against his limit.
+    /// What Waldo has spent on the person's own Gemini key this month, against his limit.
     var spend = ""
     var ready: Bool { act && see && agent != nil }
 }
 
 /// Runs the bundled `waldo` CLI with a hard wall-clock timeout so no subprocess
 /// can ever wedge `Waldo.app` or permanently stall background grant checks.
-func runWaldoCapture(_ args: [String], path: String, timeout: TimeInterval, mergeStderr: Bool = false) -> (Int32, Data)? {
+/// `input` goes to its stdin: a key never goes in the arguments, which any
+/// program on the Mac can read.
+func runWaldoCapture(_ args: [String], path: String, timeout: TimeInterval, mergeStderr: Bool = false, input: String? = nil) -> (Int32, Data)? {
     let p = Process()
     p.executableURL = URL(fileURLWithPath: waldoPath)
     p.arguments = args
@@ -280,6 +282,13 @@ func runWaldoCapture(_ args: [String], path: String, timeout: TimeInterval, merg
     let out = Pipe()
     p.standardOutput = out
     p.standardError = mergeStderr ? out : FileHandle.nullDevice
+    if let input {
+        // Written and closed before the start. A key fits in the pipe.
+        let pipe = Pipe()
+        pipe.fileHandleForWriting.write(Data((input + "\n").utf8))
+        pipe.fileHandleForWriting.closeFile()
+        p.standardInput = pipe
+    }
 
     let exited = DispatchSemaphore(value: 0)
     p.terminationHandler = { _ in exited.signal() }
@@ -423,8 +432,8 @@ func waldo(_ args: [String], path: String? = nil, timeout: TimeInterval = 15.0) 
 }
 
 /// Runs the waldo command inside the app, waits up to `timeout`, and returns what it printed.
-func waldoOutput(_ args: [String], path: String? = nil, timeout: TimeInterval = 15.0) -> (Int32, String) {
-    guard let (code, data) = runWaldoCapture(args, path: path ?? app.path, timeout: timeout, mergeStderr: true) else {
+func waldoOutput(_ args: [String], path: String? = nil, timeout: TimeInterval = 15.0, input: String? = nil) -> (Int32, String) {
+    guard let (code, data) = runWaldoCapture(args, path: path ?? app.path, timeout: timeout, mergeStderr: true, input: input) else {
         return (-1, "")
     }
     return (code, String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "")
@@ -675,8 +684,8 @@ final class WaldoApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     var isPaused = false
     var isStopped = false
     var isBypassed = false
-    /// What Google has cost this month, by Waldo's own count.
-    let spendItem = NSMenuItem(title: "Google Spend", action: #selector(showSpend), keyEquivalent: "")
+    /// What the person's own Gemini key has cost this month, by Waldo's own count.
+    let spendItem = NSMenuItem(title: "Your Gemini Key", action: #selector(showSpend), keyEquivalent: "")
     let loginItem = NSMenuItem(title: "Open at Login", action: #selector(toggleLoginItem), keyEquivalent: "")
     /// The AI tasks run on: Claude, Gemini, or ChatGPT, each on its own plan.
     let runsOn = NSMenuItem(title: "Runs On", action: nil, keyEquivalent: "")
@@ -806,7 +815,7 @@ final class WaldoApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         workflowsItem.submenu = NSMenu()
         m.addItem(workflowsItem)
         m.addItem(.separator())
-        spendItem.toolTip = "Waldo's own count, from Google's list prices. A click opens Google's page, which has the real bill."
+        spendItem.toolTip = "What Waldo has used on your own key, by his own count, and the limit he stops at. waldo budget changes it. A click opens Google's page, which has the real bill."
         m.addItem(spendItem)
         // Everything set once and left alone lives in Settings.
         let settings = NSMenu()
@@ -878,8 +887,8 @@ final class WaldoApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         fillWorkflows()
         // The month so far, fresh each time the menu opens.
         let s = spendNow()
-        spendItem.title = "Google: \(s ?? grants.spend)"
-        // It is about a Google key, so it shows only with one.
+        spendItem.title = "Your Gemini key: \(s ?? grants.spend)"
+        // It is about a key the person added, so it shows only with one.
         let googleKey = grants.ais.contains { $0.id == "gemini" && $0.hasKey }
         spendItem.isHidden = !googleKey || (s ?? grants.spend).isEmpty
         bypassItem.state = b ? .on : .off
@@ -1047,7 +1056,7 @@ final class WaldoApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         return String(format: "US$%.2f of US$%.0f this month", now, limit)
     }
 
-    /// Google's own page, where the real spend is.
+    /// Google's own page for the person's account, where the real bill is.
     @objc func showSpend() {
         if let url = URL(string: "https://aistudio.google.com/spend") { NSWorkspace.shared.open(url) }
     }
@@ -1193,7 +1202,15 @@ final class WaldoApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     func saveKey(id: String, key: String) {
         let trimmed = key.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
-        waldo(["key", id, trimmed])
+        let (code, said) = waldoOutput(["key", id, "-"], input: trimmed)
+        guard code == 0 else {
+            NSApp.activate(ignoringOtherApps: true)
+            let alert = NSAlert()
+            alert.messageText = "The key was not saved"
+            alert.informativeText = said
+            alert.runModal()
+            return
+        }
         waldo(["use", id])
         check(force: true)
     }
@@ -1214,8 +1231,8 @@ final class WaldoApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let brand = ai?.brand ?? id.capitalized
         NSApp.activate(ignoringOtherApps: true)
         let alert = NSAlert()
-        alert.messageText = id == "gemini" ? "Use Your Google API Key" : "Bring Your Own \(brand) API Key"
-        alert.informativeText = "Paste your \(brand) API key. It stays on this Mac, in a file only you can read. Waldo sends it to \(id == "gemini" ? "Google" : brand) and nowhere else."
+        alert.messageText = "Use Your Own \(brand) API Key"
+        alert.informativeText = "This is optional. Waldo runs on the login you already have in Claude Code or Antigravity. With a key, tasks on \(brand) are billed to that key's account. It stays on this Mac, in a file only you can read. Waldo sends it to \(id == "gemini" ? "Google" : id == "claude" ? "Anthropic" : id == "codex" ? "OpenAI" : id == "grok" ? "xAI" : brand) and nowhere else."
         let input = NSSecureTextField(frame: NSRect(x: 0, y: 0, width: 340, height: 24))
         input.placeholderString = "Paste \(brand) API key…"
         alert.accessoryView = input

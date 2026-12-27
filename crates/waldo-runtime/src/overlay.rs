@@ -735,7 +735,7 @@ fn ask_message(asking: &Asking) -> Value {
         "library": crate::history::library(60),
         "openLibrary": asking.open_library,
         "report": asking.report,
-        "spend": crate::spend::load().line(),
+        "spend": crate::keys::stored_key(crate::harness::Agent::Gemini).map(|_| crate::spend::load().line()).unwrap_or_default(),
     })
 }
 

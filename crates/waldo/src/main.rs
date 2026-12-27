@@ -41,10 +41,11 @@ waldo: hands for every AI on this Mac
                             View or set the model for a provider (or the active provider).
   waldo thinking [AI] [off|low|medium|high|xhigh]
                             View or set thinking effort for a provider (or the active provider).
-  waldo key [AI] [KEY]      Bring your own API key (claude, gemini, openai, grok,
-                            groq, openrouter), or --clear to remove a saved key.
+  waldo key [AI] [-|--clear]
+                            Optional: add an API key of your own (claude, gemini, openai, grok,
+                            groq, openrouter). - asks for it, or reads it from stdin.
   waldo budget [MONTH] [--job N]
-                            What Waldo has spent on your Google key, and his limits, in US dollars.
+                            What Waldo has spent on your own Gemini key, and his limits, in US dollars.
   waldo bypass [on|off]     Turn bypass permissions mode on or off across sessions.
   waldo exhaust [on|off|clear] Show or manage learned UI exhaust (rank-0 controls, field physics).
   waldo listen              Press control-option-W anywhere to ask Waldo. Runs until ctrl-C.

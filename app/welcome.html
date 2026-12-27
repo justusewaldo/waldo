@@ -2288,7 +2288,7 @@ var WaldoMotion = (() => {
       title.textContent = `Running on ${current.name}`;
       $("aiLine").textContent = !current.hasKey
         ? "With the login you already have. No key needed."
-        : `${current.modelLabel || current.brand}, on your own API key.${current.id === "gemini" && s.spend ? ` ${s.spend}.` : ""}`;
+        : `${current.modelLabel || current.brand}, on your own API key.${current.id === "gemini" && s.spend ? ` ${s.spend}, by Waldo's own count.` : ""}`;
       const ok = document.createElement("span");
       ok.className = "ok";
       ok.textContent = `${current.brand} ✓`;
@@ -2359,7 +2359,7 @@ var WaldoMotion = (() => {
   }
 
   $("setKeyBtn").addEventListener("click", () => {
-    post({ t: "setKey", id: activeAgentId || "gemini" });
+    post({ t: "setKey", id: activeAgentId || "claude" });
   });
   $("more").addEventListener("click", () => {
     const on = $("others").classList.toggle("on");
