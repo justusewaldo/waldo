@@ -1,6 +1,6 @@
 //! Claude Code, on the person's Claude plan.
 
-use super::{Connector, Login, Turn};
+use super::{as_words, Connector, Login, Turn};
 use crate::harness::{chosen_model_for, cut, dynamic_default_model, for_a_person, result_text, thinking_capability_for, tool_line, Agent, Ev, Server, Thinking, PROMPT};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
@@ -64,7 +64,9 @@ pub fn mcp_config(waldo: &Path, env: &[(String, String)]) -> String {
 
 fn build(cmd: &mut Command, turn: &Turn) {
     let Turn { task, thinking, server, .. } = *turn;
-    cmd.arg("-p").arg(task.text);
+    // `-p` takes no value here, so a task that starts with a dash would be
+    // an option.
+    cmd.arg("-p").arg(as_words(task.text));
     cmd.args(["--output-format", "stream-json", "--verbose"]);
     cmd.arg("--mcp-config").arg(mcp_config(server.waldo, server.env)).arg("--strict-mcp-config");
     cmd.args(["--allowedTools", "mcp__waldo"]);
@@ -181,6 +183,14 @@ mod tests {
         assert!(args.windows(2).any(|w| w == ["--tools", ""]), "its own tools are off: {args:?}");
         assert!(args.windows(2).any(|w| w == ["--allowedTools", "mcp__waldo"]));
         assert!(args.iter().any(|a| a == "--strict-mcp-config"));
+    }
+
+    #[test]
+    fn a_task_is_not_an_option() {
+        assert_eq!(args("open Notes")[1], "open Notes");
+        for text in ["--dangerously-skip-permissions", "-c", " --help me"] {
+            assert_eq!(args(text)[1], format!("Task: {text}"));
+        }
     }
 
     #[test]

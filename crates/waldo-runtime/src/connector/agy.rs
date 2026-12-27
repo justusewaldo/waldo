@@ -1,6 +1,6 @@
 //! Antigravity CLI (`agy`), on the person's Google AI plan.
 
-use super::{home, Connector, Login, Turn};
+use super::{as_words, home, Connector, Login, Turn};
 use crate::harness::{cut, done_note, for_a_person, instructions, read_settings, thinking_capability_for, tool_line, write_if_changed, Agent, Ev, Reader, Server, Thinking};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
@@ -76,7 +76,10 @@ fn build(cmd: &mut Command, turn: &Turn) {
     let model = task.model.unwrap_or(AGY_MODEL);
     let cap = thinking_capability_for(Agent::Gemini, model, false);
     let requested = thinking.unwrap_or(Thinking::Low);
-    cmd.arg("-p").arg(task.text);
+    // `-p` takes the next word as its value, unless that word is an option
+    // by itself, such as `--help`.
+    let lone = task.text.trim_start().starts_with("--") || !task.text.trim().contains(' ');
+    cmd.arg("-p").arg(if lone { as_words(task.text) } else { task.text.to_string() });
     cmd.args(["--output-format", "stream-json", "--disable-slash-commands"]);
     if let Some(effort) = cap.resolve_effort(requested).filter(|e| e != "off") {
         cmd.args(["--effort", &effort]);
@@ -255,5 +258,26 @@ impl Reader {
             _ => {}
         }
         out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::harness::Task;
+
+    #[test]
+    fn a_task_is_not_an_option() {
+        let words = |text: &str| {
+            let server = Server { waldo: Path::new("/bin/waldo"), env: &[] };
+            let task = Task { text, resume: None, model: None };
+            let cmd = CONNECTOR.run(Path::new("/bin/agy"), &Turn { task: &task, thinking: None, server: &server, dir: Path::new("/w") });
+            let word = cmd.get_args().nth(1).unwrap().to_string_lossy().to_string();
+            word
+        };
+        assert_eq!(words("open Notes"), "open Notes");
+        assert_eq!(words("--help"), "Task: --help");
+        assert_eq!(words("-h"), "Task: -h");
+        assert_eq!(words("--mode auto then open Notes"), "Task: --mode auto then open Notes");
     }
 }

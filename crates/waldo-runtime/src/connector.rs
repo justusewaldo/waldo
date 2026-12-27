@@ -164,6 +164,16 @@ pub fn added(word: &str) -> Option<&'static Connector> {
     ADDED.iter().copied().find(|c| c.id == word || c.names.contains(&word.as_str()))
 }
 
+/// A task in words that no command can read as an option. For a command that
+/// has no `--` in the place it takes the task.
+pub(crate) fn as_words(task: &str) -> String {
+    if task.trim_start().starts_with('-') {
+        format!("Task: {task}")
+    } else {
+        task.to_string()
+    }
+}
+
 pub(crate) fn home() -> PathBuf {
     std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| "/".into())
 }
