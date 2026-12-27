@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 pub use waldo_core::state::{
-    audit, audit_path, bypass_reason, bypassed, bypassed_with, dir, format_utc, now, set_bypass,
+    audit, audit_path, bypass_reason, bypassed, bypassed_with, dir, for_the_log, format_utc, now, quiet_keys, set_bypass,
     set_zone, stop_reason, stopped, tmp_dir, unix_seconds, zone_on, Zone,
 };
 

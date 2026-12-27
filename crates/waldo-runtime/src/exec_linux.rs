@@ -247,17 +247,11 @@ impl Executor {
             overlay::result(!out.is_error, out.text.contains("Verified"));
         }
         overlay::idle();
-        let mut logged = args.clone();
-        if let Some(text) = logged.get("text").and_then(Value::as_str).map(str::to_string) {
-            let count = text.chars().count();
-            let shown: String = if self.hide_text { String::new() } else { text.chars().take(80).collect() };
-            logged["text"] = json!({ "chars": count, "start": shown });
-        }
         state::audit(json!({
             "event": "tool",
             "target": "linux",
             "tool": tool,
-            "args": logged,
+            "args": state::for_the_log(args),
             "ok": !out.is_error,
             "result": out.text.chars().take(240).collect::<String>(),
             "ms": started.elapsed().as_millis() as u64,

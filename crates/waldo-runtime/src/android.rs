@@ -215,7 +215,7 @@ impl AndroidExecutor {
         state::audit(json!({
             "tool": tool,
             "target": "android",
-            "args": args,
+            "args": state::for_the_log(args),
             "ok": !out.is_error,
             "ms": started.elapsed().as_millis() as u64,
             "result": crate::harness::cut(&out.text, 240),

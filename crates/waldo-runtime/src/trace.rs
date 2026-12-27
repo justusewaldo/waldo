@@ -451,12 +451,9 @@ pub fn tool(tool: &str, args: &Value, text: &str, is_error: bool, image: Option<
     }
     let Some(t) = target() else { return };
     let mut args = args.clone();
-    let mut typed_secret: Option<String> = None;
     if hidden {
-        if let Some(s) = args.get("text").and_then(Value::as_str).map(str::to_string) {
-            args["text"] = json!(format!("[hidden: {} characters]", s.chars().count()));
-            typed_secret = Some(s);
-        }
+        // Known before the call is written, so no line of it holds one.
+        hide_typed(&mut args, &mut lock(&SECRETS));
     }
     let mut e = json!({ "tool": tool, "args": args, "ok": !is_error, "text": text, "took_ms": ms });
     if let Some(img) = image {
@@ -473,10 +470,60 @@ pub fn tool(tool: &str, args: &Value, text: &str, is_error: bool, image: Option<
     if !steers.is_empty() {
         write_event(&t, "human.steer", json!({ "notes": steers, "delivery": "tool result" }));
     }
-    // The model wrote the secret into its tool call before the tool ran, so
-    // it is in the trace already. It comes out now.
-    if let Some(s) = typed_secret {
-        mask(&t.dir, &s);
+    // The model wrote the secret into its tool call before the tool ran, so it
+    // is in the trace already, and it may write it again. Each later call takes
+    // out what has come in since.
+    let secrets = lock(&SECRETS).clone();
+    if !secrets.is_empty() {
+        mask(&t.dir, &secrets);
+    }
+}
+
+/// What this process typed where a password may go, for as long as it runs.
+#[derive(Clone, Default)]
+struct Secrets {
+    texts: Vec<String>,
+    /// Lists of keys, as the model gave them.
+    keys: Vec<Value>,
+}
+
+static SECRETS: Mutex<Secrets> = Mutex::new(Secrets { texts: Vec::new(), keys: Vec::new() });
+
+impl Secrets {
+    fn is_empty(&self) -> bool {
+        self.texts.is_empty() && self.keys.is_empty()
+    }
+}
+
+/// Takes typed text and spelled out keys out of a tool's arguments, at any
+/// depth, and notes them.
+fn hide_typed(args: &mut Value, found: &mut Secrets) {
+    match args {
+        Value::Object(map) => {
+            for (k, v) in map.iter_mut() {
+                match (k.as_str(), &*v) {
+                    ("text", Value::String(s)) => {
+                        // "name<tab>password": each part can turn up alone.
+                        for part in std::iter::once(s.as_str()).chain(s.split(['\t', '\n'])) {
+                            if part.chars().count() >= 4 && !found.texts.iter().any(|t| t == part) {
+                                found.texts.push(part.to_string());
+                            }
+                        }
+                        *v = json!(format!("[hidden: {} characters]", s.chars().count()));
+                    }
+                    ("keys", _) => {
+                        let quiet = state::quiet_keys(v);
+                        if quiet != *v {
+                            found.keys.push(v.clone());
+                            *v = quiet;
+                        }
+                    }
+                    _ => hide_typed(v, found),
+                }
+            }
+        }
+        Value::Array(items) => items.iter_mut().for_each(|i| hide_typed(i, found)),
+        _ => {}
     }
 }
 
@@ -857,38 +904,24 @@ fn redact_pem(s: &str) -> String {
     out
 }
 
-/// Masks one secret everywhere in a trace's events: every string that is
-/// exactly the secret becomes `[hidden]`.
-fn mask(dir: &Path, secret: &str) {
-    if secret.chars().count() < 4 {
-        return;
-    }
-    let Ok(quoted) = serde_json::to_string(secret) else { return };
-    let needle = &quoted[1..quoted.len() - 1];
+/// Masks secrets everywhere in a trace's events, inside longer strings too.
+fn mask(dir: &Path, secrets: &Secrets) {
     let path = dir.join("events.jsonl");
     let Ok(mut f) = fs::OpenOptions::new().read(true).write(true).open(&path) else { return };
     let fd = f.as_raw_fd();
     unsafe { flock(fd, LOCK_EX) };
     let mut text = String::new();
-    if f.read_to_string(&mut text).is_ok() && text.contains(needle) {
+    if f.read_to_string(&mut text).is_ok() {
         let mut changed = false;
         let lines: Vec<String> = text
             .lines()
             .map(|line| {
-                if !line.contains(needle) {
+                let Ok(mut v) = serde_json::from_str::<Value>(line) else { return line.to_string() };
+                if !hide_in(&mut v, secrets) {
                     return line.to_string();
                 }
-                match serde_json::from_str::<Value>(line) {
-                    Ok(mut v) => {
-                        if hide_in(&mut v, secret) {
-                            changed = true;
-                            serde_json::to_string(&v).unwrap_or_else(|_| line.to_string())
-                        } else {
-                            line.to_string()
-                        }
-                    }
-                    Err(_) => line.to_string(),
-                }
+                changed = true;
+                v.to_string()
             })
             .collect();
         if changed {
@@ -901,11 +934,19 @@ fn mask(dir: &Path, secret: &str) {
     unsafe { flock(fd, LOCK_UN) };
 }
 
-fn hide_in(v: &mut Value, secret: &str) -> bool {
+fn hide_in(v: &mut Value, secret: &Secrets) -> bool {
+    if secret.keys.contains(v) {
+        *v = json!("[hidden]");
+        return true;
+    }
     match v {
-        Value::String(s) if s == secret => {
-            *s = "[hidden]".into();
-            true
+        Value::String(s) => {
+            // Longest first, so a whole text goes before its parts.
+            let found: Vec<&String> = secret.texts.iter().filter(|t| s.contains(t.as_str())).collect();
+            for t in &found {
+                *s = s.replace(t.as_str(), "[hidden]");
+            }
+            !found.is_empty()
         }
         Value::Array(items) => items.iter_mut().fold(false, |acc, i| hide_in(i, secret) || acc),
         Value::Object(map) => map.iter_mut().fold(false, |acc, (_, i)| hide_in(i, secret) || acc),
@@ -1347,6 +1388,34 @@ mod tests {
         assert_eq!(drop_trace(&dir) > 0, true);
         assert!(!dir.join("events.jsonl").exists() && dir.join("run.json").exists(), "a dropped trace keeps its record");
         drop(session);
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn a_password_leaves_a_recorded_run_at_any_depth() {
+        let _turn = state::TEST_HOME.lock().unwrap_or_else(|e| e.into_inner());
+        let home = std::env::temp_dir().join(format!("waldo-trace-deep-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&home);
+        std::env::set_var("WALDO_HOME", &home);
+        std::env::remove_var("WALDO_TRACE");
+        std::env::remove_var("WALDO_OWNER");
+        set_enabled(true, "a test");
+        let dir = home.join("run");
+        begin("20261210-000002-abcdef", &dir, json!({ "task": "log in" }));
+        let steps = json!({ "steps": [
+            { "tool": "type", "args": { "text": "dana\tfake-pass-in-run" } },
+            { "tool": "key", "args": { "keys": ["q", "z", "j", "return"] } },
+        ] });
+        cli_line(&json!({ "type": "assistant", "message": { "content": [{ "type": "tool_use", "name": "mcp__waldo__run", "input": steps }] } }).to_string());
+        tool("run", &steps, "Completed 2 of 2 steps", false, None, 1, true, &[]);
+        cli_line(&json!({ "type": "assistant", "message": { "content": [{ "type": "text", "text": "I typed fake-pass-in-run for you" }] } }).to_string());
+        tool("see", &json!({}), "front app: Safari", false, None, 1, false, &[]);
+        let kept = fs::read_to_string(dir.join("events.jsonl")).unwrap();
+        assert!(!kept.contains("fake-pass-in-run"), "{kept}");
+        assert!(!kept.contains(r#"["q","z","j""#), "{kept}");
+        assert!(kept.contains("3 characters") && kept.lines().all(|l| serde_json::from_str::<Value>(l).is_ok()));
+        *lock(&SECRETS) = Secrets::default();
+        finish(json!({ "ok": true }));
         let _ = fs::remove_dir_all(&home);
     }
 

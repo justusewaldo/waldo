@@ -316,6 +316,15 @@ pub struct Hit {
     pub rule: Rule,
 }
 
+impl Hit {
+    /// True when one question can cover both, such as a line of text and its
+    /// Return. Never when either would get a yes for ten minutes: that yes is
+    /// about a place, and must not carry a payment along.
+    pub fn one_question(&self, other: &Hit) -> bool {
+        self.gate == other.gate && self.place.is_none() && other.place.is_none()
+    }
+}
+
 /// The kinds of rule that ask in a way of their own. The rest are `Other`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Rule {
@@ -883,6 +892,20 @@ mod tests {
         assert_eq!(hit(&inside), None, "a file in an editor is not a terminal");
         inside.focus_terminal = true;
         assert_eq!(hit(&inside), asks);
+    }
+
+    #[test]
+    fn a_ten_minute_yes_never_carries_a_payment_along() {
+        let policy = Policy::default();
+        let bank = Act { verb: "type".into(), url: "https://www.commbank.com.au/".into(), ..Default::default() };
+        let mut ret = Act { verb: "key".into(), chord: Some("return".into()), ..bank.clone() };
+        ret.labels = control("Transfer");
+        let (text, transfer) = (evaluate(&policy, &bank).unwrap(), evaluate(&policy, &ret).unwrap());
+        assert_eq!((text.gate, transfer.gate), (Gate::Money, Gate::Money));
+        assert!(!text.one_question(&transfer) && !transfer.one_question(&text));
+        let command = Act { verb: "type".into(), app_bundle: "com.apple.Terminal".into(), ..Default::default() };
+        let run = evaluate(&policy, &key("return", "com.apple.Terminal")).unwrap();
+        assert!(evaluate(&policy, &command).unwrap().one_question(&run));
     }
 
     #[test]

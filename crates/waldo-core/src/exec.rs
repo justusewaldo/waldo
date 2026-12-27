@@ -102,6 +102,27 @@ struct Focus {
     waldo: bool,
 }
 
+impl Focus {
+    /// Text that goes here may be a password: a password field, or a terminal,
+    /// where one is typed after a prompt that Waldo cannot read.
+    fn secret(&self) -> bool {
+        self.short == "securefield" || self.terminal
+    }
+
+    /// The same element, or neither can be told.
+    fn same(&self, other: &Focus) -> bool {
+        match (&self.el, &other.el) {
+            (Some(a), Some(b)) => a.same(b),
+            (None, None) => true,
+            _ => false,
+        }
+    }
+
+    fn name(&self) -> String {
+        Executor::describe_target(if self.short.is_empty() { "field" } else { &self.short }, &self.label)
+    }
+}
+
 fn says_terminal(app: &AppInfo, el: &Element, label: &str) -> bool {
     gate::is_terminal_field(&app.bundle, label, &el.strings("AXDOMClassList"))
 }
@@ -117,6 +138,19 @@ fn focus_in(app: &AppInfo) -> Focus {
         label: d.label,
         el: Some(el),
     }
+}
+
+/// A text on its way into an app, piece by piece.
+struct Typing {
+    front: AppInfo,
+    /// Where the last piece went.
+    at: Focus,
+    t: Ticket,
+    /// What the person has said yes to in this call.
+    okay: Vec<Hit>,
+    typed: usize,
+    total: usize,
+    fast: bool,
 }
 
 /// Text for the person to read before it goes into a terminal: line breaks
@@ -299,16 +333,10 @@ impl Executor {
         };
         let elapsed_ms = started.elapsed().as_millis() as u64;
         self.hooks.on_call_end(tool, args, &mut out, elapsed_ms, self.hide_text, self.aimed);
-        let mut logged = args.clone();
-        if let Some(text) = logged.get("text").and_then(Value::as_str).map(str::to_string) {
-            let count = text.chars().count();
-            let shown: String = if self.hide_text { String::new() } else { text.chars().take(80).collect() };
-            logged["text"] = json!({ "chars": count, "start": shown });
-        }
         state::audit(json!({
             "event": "tool",
             "tool": tool,
-            "args": logged,
+            "args": state::for_the_log(args),
             "ok": !out.is_error,
             "result": out.text.chars().take(240).collect::<String>(),
             "ms": elapsed_ms,
@@ -1326,7 +1354,7 @@ impl Executor {
             let mut act = self.act("type", &app);
             act.focus_role = short.clone();
             act.focus_terminal = says_terminal(&app, el, label);
-            self.hide_text = short == "securefield";
+            self.hide_text |= short == "securefield" || act.focus_terminal;
             let what = Self::describe_target(short, label);
             let t = self.pass_gate_showing(&act, &format!("Set the text of {what} ({chars} characters)."), &legible(&text))?;
             self.aim(
@@ -1419,8 +1447,8 @@ impl Executor {
 
         let focus = focus_in(&front);
         let focused = focus.el.clone();
-        self.hide_text = focus.short == "securefield";
-        let field = Self::describe_target(if focus.short.is_empty() { "field" } else { &focus.short }, &focus.label);
+        self.hide_text |= focus.secret();
+        let field = focus.name();
         let had = focused.as_ref().and_then(|f| f.text("AXValue")).map(|v| v.chars().count());
         let act = self.keyed("type", &front, &focus)?;
         let ret = (enter || text.contains('\n')).then(|| {
@@ -1434,15 +1462,15 @@ impl Executor {
         // The text and its Return are one act to the person, so when both stop
         // for the same reason they get one question.
         let mut okay: Vec<Hit> = Vec::new();
-        let both = ret.as_ref().and_then(|r| self.hit(r)).filter(|r| self.hit(&act).is_some_and(|a| a.gate == r.gate));
+        let both = ret.as_ref().and_then(|r| self.hit(r)).filter(|r| self.hit(&act).is_some_and(|a| a.one_question(r)));
         let and_return = if both.is_some() { " and press Return" } else { "" };
         let shown = legible(&if enter { format!("{text}\n") } else { text.clone() });
         let t = self.pass_once(&act, &format!("Type {chars} characters into {field}{and_return}."), &shown, &mut okay)?;
         okay.extend(both);
-        let rt = match &ret {
-            Some(r) => Some(self.pass_once(r, &format!("Press Return in {field}."), "return", &mut okay)?),
-            None => None,
-        };
+        // A no to Return is a no to all of it, so this comes before any key.
+        if let Some(r) = &ret {
+            self.pass_once(r, &format!("Press Return in {field}."), "return", &mut okay)?;
+        }
 
         if !aimed {
             let frame = focused.as_ref().and_then(|f| on_screen(f.frame()));
@@ -1475,80 +1503,34 @@ impl Executor {
             sleep(Duration::from_millis(50));
         }
 
-        let fast_chunk = exhaust::enabled()
-            && chars > 32
-            && matches!(
-                t_role.as_str(),
-                "textfield" | "textarea" | "searchfield" | "combobox"
-            );
-        let mut typed = 0usize;
+        let mut run = Typing { front: front.clone(), at: focus, t, okay, typed: 0, total: chars, fast: exhaust::enabled() && chars > 32 };
         let mut buf = String::new();
-        let still_front = |pid: i32| apps::front_is(pid) == Seen::Yes(());
-        let hooks = self.hooks.as_mut();
-        let flush = |hooks: &mut dyn Hooks, buf: &mut String, typed: &mut usize| -> Result<(), String> {
-            if buf.is_empty() {
-                return Ok(());
-            }
-            if state::stopped() {
-                return Err(stopped_after(&format!("{} characters", *typed)));
-            }
-            if let Some(msg) = hooks.check_interrupt(&format!("{} characters", *typed)) {
-                return Err(msg);
-            }
-            if !still_front(front.pid) {
-                return Err(format!("The focus left {} after {} characters. Typing stopped there.", front.name, *typed));
-            }
-            if fast_chunk {
-                input::type_text_chunked(&t, buf);
-            } else {
-                input::type_text(&t, buf);
-            }
-            *typed += buf.chars().count();
-            buf.clear();
-            Ok(())
-        };
         for ch in text.chars() {
             match ch {
                 '\n' | '\t' => {
-                    flush(hooks, &mut buf, &mut typed)?;
-                    if state::stopped() {
-                        return Err(stopped_after(&format!("{typed} characters")));
+                    self.type_piece(&mut run, &mut buf)?;
+                    if ch == '\n' {
+                        let done = format!("{} characters", run.typed);
+                        self.press_return(&mut run, &done)?;
+                    } else {
+                        self.typing_goes_on(&run, &format!("{} characters", run.typed))?;
+                        input::press(&run.t, &key("tab"));
                     }
-                    if let Some(msg) = hooks.check_interrupt(&format!("{typed} characters")) {
-                        return Err(msg);
-                    }
-                    if !still_front(front.pid) {
-                        return Err(format!("The focus left {} after {typed} characters. Typing stopped there.", front.name));
-                    }
-                    let k = key(if ch == '\n' { "return" } else { "tab" });
-                    match (&rt, ch) {
-                        (Some(r), '\n') => input::press(r, &k),
-                        _ => input::press(&t, &k),
-                    }
-                    typed += 1;
-                    sleep(Duration::from_millis(30));
+                    run.typed += 1;
+                    self.settle(&run, ch);
                 }
                 _ => {
                     buf.push(ch);
                     if buf.chars().count() >= 48 {
-                        flush(hooks, &mut buf, &mut typed)?;
+                        self.type_piece(&mut run, &mut buf)?;
                     }
                 }
             }
         }
-        flush(hooks, &mut buf, &mut typed)?;
-        if let (true, Some(r)) = (enter, &rt) {
+        self.type_piece(&mut run, &mut buf)?;
+        if enter {
             sleep(Duration::from_millis(40));
-            if state::stopped() {
-                return Err(stopped_after("the text was typed, before Return"));
-            }
-            if let Some(msg) = hooks.check_interrupt("the text was typed, before Return") {
-                return Err(msg);
-            }
-            if !still_front(front.pid) {
-                return Err(format!("The focus left {} before Return. The text was typed. Return was not pressed.", front.name));
-            }
-            input::press(r, &key("return"));
+            self.press_return(&mut run, "the text was typed, before Return")?;
         }
 
         // Say what the field held before, and read it back when the text
@@ -1586,6 +1568,77 @@ impl Executor {
         ))
     }
 
+    /// Checks that hold before each piece of a longer text.
+    fn typing_goes_on(&mut self, run: &Typing, done: &str) -> Result<(), String> {
+        if state::stopped() {
+            return Err(stopped_after(done));
+        }
+        if let Some(msg) = self.hooks.check_interrupt(done) {
+            return Err(msg);
+        }
+        if apps::front_is(run.front.pid) != Seen::Yes(()) {
+            return Err(format!("The focus left {} after {} characters. Typing stopped there.", run.front.name, run.typed));
+        }
+        Ok(())
+    }
+
+    /// A tab, a Return, or the page itself can move the focus while Waldo types.
+    /// The gate looks again at where the next piece goes, so a password field
+    /// reached half way asks, and what goes into it is hidden.
+    fn follow_focus(&mut self, run: &mut Typing, piece: &str) -> Result<(), String> {
+        let now = focus_in(&run.front);
+        if !now.same(&run.at) {
+            let act = self.keyed("type", &run.front, &now)?;
+            let left = run.total.saturating_sub(run.typed);
+            let what = format!("Type the next {left} characters, starting in {}.", now.name());
+            run.t = self.pass_once(&act, &what, &legible(piece), &mut run.okay)?;
+            run.at = now;
+        }
+        self.hide_text |= run.at.secret();
+        Ok(())
+    }
+
+    fn type_piece(&mut self, run: &mut Typing, buf: &mut String) -> Result<(), String> {
+        if buf.is_empty() {
+            return Ok(());
+        }
+        self.typing_goes_on(run, &format!("{} characters", run.typed))?;
+        self.follow_focus(run, buf)?;
+        if run.fast && matches!(run.at.short.as_str(), "textfield" | "textarea" | "searchfield" | "combobox") {
+            input::type_text_chunked(&run.t, buf);
+        } else {
+            input::type_text(&run.t, buf);
+        }
+        run.typed += buf.chars().count();
+        buf.clear();
+        Ok(())
+    }
+
+    fn press_return(&mut self, run: &mut Typing, done: &str) -> Result<(), String> {
+        self.typing_goes_on(run, done)?;
+        let focus = focus_in(&run.front);
+        let mut act = self.keyed("key", &run.front, &focus)?;
+        act.chord = Some("return".into());
+        act.labels = self.default_button(&run.front);
+        let t = self.pass_once(&act, &format!("Press Return in {}.", focus.name()), "return", &mut run.okay)?;
+        input::press(&t, &input::parse_chord("return")?);
+        Ok(())
+    }
+
+    /// After a tab or a Return, waits for the focus to move, up to a quarter of
+    /// a second. A web page moves it a moment after the key. Where the key is
+    /// most likely part of the text, there is nothing to wait for.
+    fn settle(&self, run: &Typing, key: char) {
+        let one_line = matches!(run.at.short.as_str(), "textfield" | "searchfield" | "securefield" | "combobox");
+        let may_move = if key == '\t' { run.at.short != "textarea" } else { one_line };
+        for _ in 0..8 {
+            sleep(Duration::from_millis(30));
+            if !may_move || !focus_in(&run.front).same(&run.at) {
+                return;
+            }
+        }
+    }
+
     // ---- key ----------------------------------------------------------
 
     fn key(&mut self, args: &Value) -> Result<Output, String> {
@@ -1612,6 +1665,10 @@ impl Executor {
         // Keys that spell out one text, in a password field or a terminal, get
         // one question for the whole list. Any other hard stop asks per key.
         let mut okay: Vec<Hit> = Vec::new();
+        let quiet = match state::quiet_keys(&json!(chords.iter().map(|c| c.name.as_str()).collect::<Vec<_>>())) {
+            Value::Array(list) => list.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(", "),
+            _ => String::new(),
+        };
         let all = legible(&format!("{}{}", names.join(", "), if repeat > 1 { format!(", {repeat} times") } else { String::new() }));
         for _ in 0..repeat {
             for chord in &chords {
@@ -1621,6 +1678,7 @@ impl Executor {
                 }
                 let mut act = base.clone();
                 act.chord = Some(chord.name.clone());
+                self.hide_text |= focus.secret() && gate::enters_text(&chord.name);
                 act.focus_role = focus.short;
                 act.focus_terminal = focus.terminal;
                 if chord.name == "return" {
@@ -1628,13 +1686,13 @@ impl Executor {
                 }
                 let what = match self.hit(&act).map(|h| h.rule) {
                     Some(Rule::Password | Rule::Terminal) if names.len() * repeat > 1 => format!("Press {} keys, one after the other.", names.len() * repeat),
-                    Some(Rule::Password) => "Press one key.".into(),
+                    _ if gate::enters_text(&chord.name) && !chord.name.contains("cmd+") => "Type one character.".into(),
                     _ => format!("Press {}.", chord.name),
                 };
                 let t = self.pass_once(&act, &what, &all, &mut okay)?;
                 okay.retain(|h| h.rule != Rule::Other);
                 if pressed == 0 {
-                    self.aim(ActionHint::new(ActionKind::Key, format!("Pressing {}", names.join(", "))))?;
+                    self.aim(ActionHint::new(ActionKind::Key, format!("Pressing {quiet}")))?;
                 } else if state::stopped() {
                     return Err(stopped_after(&format!("{pressed} key presses")));
                 } else if let Some(msg) = self.hooks.check_interrupt(&format!("{pressed} key presses")) {
@@ -1648,10 +1706,8 @@ impl Executor {
                 sleep(Duration::from_millis(45));
             }
         }
-        let list: Vec<&str> = chords.iter().map(|c| c.name.as_str()).collect();
         done(format!(
-            "Pressed {} in {}{}.",
-            list.join(", "),
+            "Pressed {quiet} in {}{}.",
             front.name,
             if repeat > 1 { format!(", {repeat} times") } else { String::new() }
         ))

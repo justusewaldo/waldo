@@ -119,10 +119,20 @@ pub fn call_starts(tool: &str, args: &Value) -> Result<(), String> {
     }
     let Some(live) = d.live.as_mut() else { return Ok(()) };
     live.busy = true;
-    let line = harness::tool_line(&format!("mcp__waldo__{tool}"), args);
+    let line = step_line(tool, args);
     overlay::step("tool", &line);
     keep(live, "tool", &line);
     Ok(())
+}
+
+/// One call as the trail and the history show it. Characters typed one key at a
+/// time are counted, not named: together they can spell a password.
+fn step_line(tool: &str, args: &Value) -> String {
+    let mut args = args.clone();
+    if let Some(keys) = args.get_mut("keys") {
+        *keys = state::quiet_keys(keys);
+    }
+    harness::tool_line(&format!("mcp__waldo__{tool}"), &args)
 }
 
 fn keep(live: &mut Live, kind: &str, text: &str) {
@@ -192,6 +202,13 @@ fn finish(d: &mut Driver) {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn the_history_names_no_typed_character() {
+        let line = step_line("key", &json!({ "keys": ["h", "u", "n", "tab"], "app": "Safari" }));
+        assert_eq!(line, "key 3 characters, tab in Safari");
+        assert_eq!(step_line("type", &json!({ "text": "hunter2" })), "type 7 characters");
+    }
 
     #[test]
     fn a_driver_is_named_for_the_person() {

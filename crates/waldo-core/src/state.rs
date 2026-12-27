@@ -196,6 +196,58 @@ pub fn set_zone(zone: Zone, on: bool, reason: &str) -> bool {
     was != on
 }
 
+/// True for a key press that puts a character in: a letter, a space, a symbol.
+fn is_character(chord: &str) -> bool {
+    crate::rules::chord_name(chord).is_some_and(|c| crate::rules::enters_text(&c) && !c.contains("cmd+") && !c.contains("ctrl+"))
+}
+
+/// A list of keys with the characters left out, for a person or a file:
+/// `["cmd+a", "s", "e", "tab"]` is `["cmd+a", "2 characters", "tab"]`. A
+/// password can be typed one key at a time.
+pub fn quiet_keys(keys: &Value) -> Value {
+    let one = |v: &Value| v.as_str().is_some_and(is_character);
+    let Some(list) = keys.as_array() else {
+        return if one(keys) { json!("1 character") } else { keys.clone() };
+    };
+    let mut out: Vec<Value> = Vec::new();
+    let mut run = 0;
+    for k in list.iter().chain([&Value::Null]) {
+        if one(k) {
+            run += 1;
+            continue;
+        }
+        if run > 0 {
+            out.push(json!(if run == 1 { "1 character".to_string() } else { format!("{run} characters") }));
+            run = 0;
+        }
+        if !k.is_null() {
+            out.push(k.clone());
+        }
+    }
+    json!(out)
+}
+
+/// A tool's arguments as the log keeps them. Any typed text may be a password,
+/// and Waldo cannot always tell, so none is kept: only how long it was. This
+/// holds at any depth, so the steps of a `run` are covered too.
+pub fn for_the_log(args: &Value) -> Value {
+    match args {
+        Value::Object(map) => map
+            .iter()
+            .map(|(k, v)| {
+                let v = match (k.as_str(), v) {
+                    ("text", Value::String(t)) => json!({ "chars": t.chars().count() }),
+                    ("keys", _) => quiet_keys(v),
+                    _ => for_the_log(v),
+                };
+                (k.clone(), v)
+            })
+            .collect(),
+        Value::Array(items) => items.iter().map(for_the_log).collect(),
+        other => other.clone(),
+    }
+}
+
 pub fn audit_path() -> PathBuf {
     dir().join("audit.jsonl")
 }
@@ -276,6 +328,29 @@ mod tests {
         assert_eq!(Zone::parse("right-edge"), Some(Zone::Edge));
         assert_eq!(Zone::parse("bottom"), None);
         let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn no_typed_text_reaches_the_log_at_any_depth() {
+        let secret = "hunter2-secret";
+        let spelled: Vec<String> = "hunter2".chars().map(|c| c.to_string()).collect();
+        let args = json!({
+            "text": secret,
+            "keys": "h",
+            "steps": [
+                { "tool": "type", "args": { "label": "Password", "text": secret, "enter": true } },
+                { "tool": "key", "args": { "keys": spelled } },
+                { "tool": "key", "args": { "keys": ["cmd+a", "shift+h", "u", "tab", "space", "cmd+v"] } },
+                { "deeper": [{ "text": secret }] },
+            ],
+        });
+        let kept = for_the_log(&args);
+        assert!(!kept.to_string().contains("hunter"), "{kept}");
+        assert_eq!(kept["text"], json!({ "chars": 14 }));
+        assert_eq!(kept["steps"][0]["args"]["label"], "Password", "the rest of the call is kept");
+        assert_eq!(kept["steps"][1]["args"]["keys"], json!(["7 characters"]));
+        assert_eq!(kept["steps"][2]["args"]["keys"], json!(["cmd+a", "2 characters", "tab", "1 character", "cmd+v"]));
+        assert_eq!(kept["keys"], "1 character");
     }
 
     #[test]
