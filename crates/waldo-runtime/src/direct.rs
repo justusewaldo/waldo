@@ -17,10 +17,11 @@ use crate::exec::Executor;
 use crate::harness::{self, Agent, Ev, Thinking};
 pub use crate::job::{Heard, Host};
 use crate::job::{self, Job, Step};
-use crate::{google, spend, state, tools, trace};
+use crate::{google, keys, spend, state, tools, trace};
 use serde_json::{json, Value};
 use std::io::Write;
 use std::process::{Command, Stdio};
+use std::sync::Mutex;
 use std::time::Instant;
 
 fn b64_encode(bytes: &[u8]) -> String {
@@ -222,6 +223,36 @@ fn execute_turn_calls(
     Ok(out)
 }
 
+/// Nobody is billed without having chosen it. A key saved in Waldo was chosen.
+/// One that only happens to be in the environment was not, so the person is
+/// asked before the first call. A yes holds until this process ends. No answer,
+/// or nobody to ask, is a no.
+fn may_bill(agent: Agent, key: &str, host: &mut dyn Host) -> Result<(), String> {
+    static AGREED: Mutex<Vec<Agent>> = Mutex::new(Vec::new());
+    let agreed = || AGREED.lock().unwrap_or_else(|e| e.into_inner());
+    if keys::stored_key(agent).as_deref() == Some(key) || agreed().contains(&agent) {
+        return Ok(());
+    }
+    let var = keys::env_key(agent).map_or("an API key", |(_, var)| var);
+    let card = json!({
+        "kind": "decision",
+        "question": format!("Waldo found {var} in your environment. This task would be billed to that key's account. Use it?"),
+        "options": ["Use it", "Stop here"],
+        "safe": 1,
+        "seconds": job::DECIDE_SECONDS * 5,
+    });
+    match host.card(&card, std::time::Duration::from_secs(job::DECIDE_SECONDS * 5)) {
+        Heard::Said(v) if v["pick"] == 0 => {
+            agreed().push(agent);
+            Ok(())
+        }
+        _ => Err(format!(
+            "Nothing was done and nothing was billed. The only way to run this was {var} from your environment, and Waldo does not use that without your yes. Sign in to Claude Code or Antigravity, or save the key to use it from now on: printenv {var} | waldo key {} -",
+            agent.id()
+        )),
+    }
+}
+
 /// Runs one task directly against the provider's HTTP API and Waldo's in-process
 /// [`Executor`], emitting [`Ev`] events as it goes.
 pub fn run(
@@ -234,6 +265,10 @@ pub fn run(
     host: &mut dyn Host,
 ) {
     let started = Instant::now();
+    if let Err(note) = may_bill(agent, api_key, host) {
+        host.event(Ev::Done { ok: false, note, answer: String::new() });
+        return;
+    }
     state::audit(json!({
         "event": "direct_run",
         "agent": agent.id(),
@@ -938,6 +973,84 @@ mod tests {
         assert!(may_spend(3.1, &mut limit, &mut Says(Heard::Said(json!({ "pick": 0 })))).is_ok() && limit > 3.1);
         spend::add(1000.0);
         assert!(may_spend(0.0, &mut limit, &mut Says(Heard::Said(json!({ "pick": 0 })))).unwrap_err().contains("waldo budget 20"));
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// No login, and only a stray key in the shell: the person hears about it
+    /// before the first call. `run` ends here before it has a network to reach.
+    #[test]
+    #[allow(clippy::disallowed_methods)]
+    fn a_stray_key_in_the_environment_is_not_billed_without_a_yes() {
+        use crate::harness::{resolve_backend, Backend};
+        use std::os::unix::fs::PermissionsExt;
+        struct Person {
+            answer: Heard,
+            asked: Vec<Value>,
+            ended: Option<(bool, String)>,
+        }
+        impl Host for Person {
+            fn event(&mut self, ev: Ev) {
+                if let Ev::Done { ok, note, .. } = ev {
+                    self.ended = Some((ok, note));
+                }
+            }
+            fn card(&mut self, card: &Value, _: std::time::Duration) -> Heard {
+                self.asked.push(card.clone());
+                self.answer.clone()
+            }
+        }
+        let person = |answer: Heard| Person { answer, asked: Vec::new(), ended: None };
+
+        let _turn = state::TEST_HOME.lock().unwrap_or_else(|e| e.into_inner());
+        let home = std::env::temp_dir().join(format!("waldo-stray-key-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(&home).unwrap();
+        // Every AI Waldo could find on this Mac is one that is signed out.
+        let bin = home.join("signed-out");
+        std::fs::write(&bin, "#!/bin/sh\necho '{\"loggedIn\":false}'\necho 'Error: not signed in' >&2\nexit 1\n").unwrap();
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let commands = ["WALDO_CLAUDE", "WALDO_AGY", "WALDO_CODEX", "WALDO_OPENCODE"];
+        let cleared: Vec<&str> = Agent::ALL.iter().flat_map(|a| a.key_env_vars()).copied().chain(["WALDO_FORCE_CLI", "WALDO_HOME"]).chain(commands).collect();
+        let was: Vec<_> = cleared.iter().map(|k| (*k, std::env::var_os(k))).collect();
+        cleared.iter().for_each(|k| std::env::remove_var(k));
+        std::env::set_var("WALDO_HOME", &home);
+        commands.iter().for_each(|k| std::env::set_var(k, &bin));
+        let look: Vec<Value> = Agent::ALL
+            .iter()
+            .filter(|a| a.has_cli())
+            .map(|a| json!({ "id": a.id(), "brand": a.brand(), "name": a.name(), "interface": "cli_stream", "discovery_source": "t", "ready": false, "signed_in": false, "status_error": "signed out" }))
+            .collect();
+        let snap = json!({ "version": 2, "fetched_at": 1, "fingerprint": "", "degraded": false, "harnesses": look });
+        std::fs::write(crate::discovery::cache_file(), snap.to_string()).unwrap();
+
+        assert!(resolve_backend(None, None, None).is_err(), "no login and no key: nothing runs");
+        std::env::set_var("GROQ_API_KEY", "made-up-groq-key");
+        let Ok((Agent::Groq, Backend::DirectApi { key, model, thinking })) = resolve_backend(None, None, None) else { panic!("the stray key is all there is") };
+        for answer in [Heard::Nobody, Heard::Silence, Heard::Said(json!({ "pick": 1 }))] {
+            let mut p = person(answer);
+            run(Agent::Groq, &key, &model, thinking, "x", &mut Vec::new(), &mut p);
+            assert!(p.asked[0]["question"].as_str().unwrap().contains("GROQ_API_KEY"), "told which key, and asked");
+            let (ok, note) = p.ended.unwrap();
+            assert!(!ok && note.contains("nothing was billed") && note.contains("printenv GROQ_API_KEY | waldo key groq -"), "{note}");
+            assert!(!note.contains(&key) && !p.asked[0].to_string().contains(&key), "the key itself is never shown");
+        }
+        let log = std::fs::read_to_string(state::audit_path()).unwrap_or_default();
+        assert!(!log.contains("direct_run"), "no run began: {log}");
+
+        // A yes holds for this process. A key saved in Waldo needs no question.
+        assert!(may_bill(Agent::Groq, &key, &mut person(Heard::Said(json!({ "pick": 0 })))).is_ok());
+        assert!(may_bill(Agent::Groq, &key, &mut person(Heard::Nobody)).is_ok());
+        assert!(may_bill(Agent::Grok, "k", &mut person(Heard::Nobody)).is_err(), "and only for that one");
+        keys::set_key(Agent::Grok, "made-up-grok-key").unwrap();
+        let mut p = person(Heard::Nobody);
+        assert!(may_bill(Agent::Grok, "made-up-grok-key", &mut p).is_ok() && p.asked.is_empty());
+
+        for (k, v) in was {
+            match v {
+                Some(v) => std::env::set_var(k, v),
+                None => std::env::remove_var(k),
+            }
+        }
         let _ = std::fs::remove_dir_all(&home);
     }
 

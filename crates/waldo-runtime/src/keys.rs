@@ -1,9 +1,12 @@
 //! Bring-Your-Own-Key (BYOK) storage and per-provider model and thinking settings.
 //!
+//! A key is an option. Tasks run on the login the person already has.
+//!
 //! API keys set with `waldo key` or in `Waldo.app` live in `keys.json` inside
-//! Waldo's state folder with mode `0600`, and standard environment variables
-//! (`ANTHROPIC_API_KEY`, `GEMINI_API_KEY`, `OPENAI_API_KEY`, `XAI_API_KEY`,
-//! `GROQ_API_KEY`, `OPENROUTER_API_KEY`) work automatically as well.
+//! Waldo's state folder with mode `0600`. Saving one is a choice to use it. A
+//! key found in the environment (`ANTHROPIC_API_KEY`, `GEMINI_API_KEY`,
+//! `OPENAI_API_KEY`, `XAI_API_KEY`, `GROQ_API_KEY`, `OPENROUTER_API_KEY`) is
+//! not: it comes last, and [`crate::direct`] asks before it bills one.
 //!
 //! Per-provider model and thinking choices live in `providers.json` keyed by
 //! provider or harness id (`claude`, `gemini`, `opencode`, `codex`, `grok`,
