@@ -1,7 +1,6 @@
 [workspace]
 resolver = "2"
-# waldo-bar is older than Waldo.app and not part of it.
-members = ["crates/waldo-core", "crates/waldo-runtime", "crates/waldo", "crates/waldo-bar"]
+members = ["crates/waldo-core", "crates/waldo-runtime", "crates/waldo"]
 default-members = ["crates/waldo"]
 
 [workspace.package]
@@ -25,6 +24,5 @@ debug = false
 # refuses to load the build's own macro libraries, and the build fails.
 strip = "none"
 
-# The bar should feel like the product even in dev builds.
 [profile.dev.package."*"]
 opt-level = 2

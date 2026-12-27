@@ -13,7 +13,7 @@ pub static CONNECTOR: Connector = Connector {
     name: "Claude Code",
     plan: "Claude",
     command: "claude",
-    path_vars: &["WALDO_CLAUDE", "WALDO_BAR_CLAUDE"],
+    path_vars: &["WALDO_CLAUDE"],
     install_url: "https://code.claude.com/docs/en/setup",
     sign_in: "Sign in with claude auth login, or set a key with waldo key claude -.",
     signed_out: "Claude Code is installed, but signed out. Open Terminal, type claude auth login, press Return, and sign in.",
@@ -27,7 +27,7 @@ pub static CONNECTOR: Connector = Connector {
 };
 
 /// Environment variables that would send a Claude Code run to a paid API
-/// account instead of the person's plan. The bar drops them too.
+/// account instead of the person's plan.
 pub const API_KEYS: &[&str] = &["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"];
 
 /// Reads `claude auth status`, which prints JSON.

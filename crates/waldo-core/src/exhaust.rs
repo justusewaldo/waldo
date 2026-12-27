@@ -388,7 +388,6 @@ impl Exhaust {
             {
                 cur_dom = "www.linkedin.com".into();
             } else if combined.contains("mail.google.com")
-                || combined.contains("Veso Mail")
                 || combined.contains("Message Body")
                 || combined.contains("To recipients")
                 || combined.contains("Discard draft")
@@ -489,7 +488,7 @@ mod tests {
         assert!(is_stable_control("textarea", "Message Body"));
         assert!(is_stable_control("button", "Discard draft (⌘⇧D)"));
         assert!(!is_stable_control("webarea", "(4) LinkedIn"));
-        assert!(!is_stable_control("tab", "Inbox (503) - Veso Mail"));
+        assert!(!is_stable_control("tab", "Inbox (503) - Example Mail"));
         assert!(!is_stable_control("securefield", "Password"));
         assert!(!is_stable_control("menuitem", "Invite Richard Lyons to connect"));
     }

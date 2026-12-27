@@ -1,7 +1,7 @@
 BIN := $(HOME)/.local/bin
 OUT := $(or $(CARGO_TARGET_DIR),target)
 
-.PHONY: app app-install dmg notarize build debug test live bench install register install-bar bar status demo
+.PHONY: app app-install dmg notarize build debug test live install register status
 
 # Waldo.app, in target/. It needs Rust and the Xcode command line tools, and no
 # certificate and no key. Signed ad hoc unless WALDO_SIGN names an identity or
@@ -38,10 +38,6 @@ test:
 live: debug
 	python3 tests/live.py --pointer "$(OUT)/debug/waldo"
 
-# Head-to-head Claude vs Gemini benchmark in the background (no overlay or input lock).
-bench: debug
-	python3 tests/bench.py --waldo "$(OUT)/debug/waldo"
-
 # Puts waldo and its panel on the PATH. Sessions already running keep the
 # old binary until they restart.
 install: build
@@ -52,19 +48,5 @@ install: build
 register:
 	claude mcp add --scope user waldo -- "$(BIN)/waldo" mcp
 
-# The bar, from before Waldo.app. It is not part of the app. This builds it
-# and puts it beside waldo.
-install-bar: install
-	cargo build --release --locked -p waldo-bar
-	install -m 755 "$(OUT)/release/waldo-bar" "$(BIN)/"
-
-# Opens the bar. Started from a terminal, it uses the terminal's grants.
-bar: install-bar
-	"$(BIN)/waldo-bar" &
-
 status:
 	"$(BIN)/waldo" status
-
-# Records docs/media/real-demo.gif, with the bar. See demo/README.md.
-demo: install-bar
-	uv run demo/record.py
