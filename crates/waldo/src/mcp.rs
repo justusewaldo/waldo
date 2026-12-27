@@ -1,8 +1,8 @@
 //! A Model Context Protocol server over stdio: one JSON message per line.
 
 use base64::Engine;
-use waldo_core::exec::{Executor, Output};
-use waldo_core::tools::{self, ContractMode};
+use waldo_runtime::exec::{Executor, Output};
+use waldo_runtime::{session, tools};
 use serde_json::{json, Value};
 use std::io::{self, BufRead, Write};
 use std::process::ExitCode;
@@ -30,12 +30,16 @@ pub fn handle(exec: &mut Executor, msg: &Value) -> Option<Value> {
         "initialize" => {
             let asked = params.get("protocolVersion").and_then(Value::as_str).unwrap_or("");
             let version = if VERSIONS.contains(&asked) { asked } else { VERSIONS[0] };
-            let mode = ContractMode::from_env();
+            waldo_runtime::trace::mcp_client(params.get("clientInfo").unwrap_or(&Value::Null), version);
+            #[cfg(target_os = "macos")]
+            if !cfg!(test) {
+                waldo_runtime::driver::enlist(params.get("clientInfo").unwrap_or(&Value::Null));
+            }
             Ok(json!({
                 "protocolVersion": version,
                 "capabilities": { "tools": {} },
                 "serverInfo": { "name": "waldo", "version": env!("CARGO_PKG_VERSION") },
-                "instructions": tools::instructions(mode),
+                "instructions": tools::server_instructions(),
             }))
         }
         "ping" => Ok(json!({})),
@@ -59,6 +63,11 @@ pub fn handle(exec: &mut Executor, msg: &Value) -> Option<Value> {
 
 /// Runs the server until stdin closes. Both binaries start it here.
 pub fn main() -> ExitCode {
+    // With Waldo.app up, it runs the server, under its own grants.
+    #[cfg(target_os = "macos")]
+    if crate::body::relay() {
+        return ExitCode::SUCCESS;
+    }
     match serve() {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
@@ -68,8 +77,49 @@ pub fn main() -> ExitCode {
     }
 }
 
+/// The server goes when the agent that started it goes, and when the Waldo
+/// session it serves ends, even in the middle of a tool call, so nothing of
+/// Waldo's keeps acting for an agent that is gone. `WALDO_OWNER` names the
+/// session's process. Waldo on screen and the gate panel go with the server.
+fn watch_owner() {
+    let owner: Option<i32> = std::env::var("WALDO_OWNER").ok().and_then(|v| v.trim().parse().ok());
+    std::thread::spawn(move || loop {
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        if owner.is_some_and(|pid| !session::alive(pid)) {
+            // The session died without ending its run. It started the agent at
+            // the head of a group, so the group goes now: the agent, this
+            // server, and Waldo on screen.
+            if session::parent_leads_my_group() {
+                session::end_my_group();
+            }
+            std::process::exit(0);
+        }
+        if session::orphaned() {
+            std::process::exit(0);
+        }
+    });
+}
+
 pub fn serve() -> io::Result<()> {
+    crate::outlive_helpers();
+    watch_owner();
+    // A session another app started is a trace of its own. Under `waldo do`,
+    // tool calls go into the trace of the run that started this server.
+    waldo_runtime::trace::mcp_start();
     let mut exec = Executor::new();
+    // Show Waldo on screen while the agent acts. One-off commands do not.
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    waldo_runtime::overlay::enable();
+    let served = serve_lines(&mut exec);
+    #[cfg(target_os = "macos")]
+    waldo_runtime::driver::close();
+    waldo_runtime::trace::mcp_end();
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    waldo_runtime::overlay::shutdown();
+    served
+}
+
+fn serve_lines(exec: &mut Executor) -> io::Result<()> {
     let stdin = io::stdin();
     let mut stdout = io::stdout();
     for line in stdin.lock().lines() {
@@ -78,7 +128,7 @@ pub fn serve() -> io::Result<()> {
             continue;
         }
         let reply = match serde_json::from_str::<Value>(&line) {
-            Ok(msg) => handle(&mut exec, &msg),
+            Ok(msg) => handle(exec, &msg),
             Err(e) => Some(json!({
                 "jsonrpc": "2.0",
                 "id": null,

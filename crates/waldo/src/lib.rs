@@ -5,8 +5,11 @@
 //! - `waldo-mcp`: the MCP server alone, under the name MCP registries and
 //!   clients use for this package.
 //!
-//! The tools themselves live in the `waldo-core` crate.
+//! The tools live in the `waldo-core` crate. The overlay, the connectors, and
+//! the records live in `waldo-runtime`.
 
+#[cfg(target_os = "macos")]
+pub mod body;
 pub mod mcp;
 pub mod pipe;
 pub mod schema;
@@ -18,4 +21,13 @@ pub fn quiet_sigpipe() {
         fn signal(sig: i32, handler: usize) -> usize;
     }
     unsafe { signal(13, 0) };
+}
+
+/// The other way round, for the server: a write to a helper that has died is
+/// an error to answer, not the end of the server. 1 is ignore.
+pub fn outlive_helpers() {
+    extern "C" {
+        fn signal(sig: i32, handler: usize) -> usize;
+    }
+    unsafe { signal(13, 1) };
 }

@@ -1,6 +1,7 @@
 [workspace]
 resolver = "2"
-members = ["crates/waldo-core", "crates/waldo", "crates/waldo-bar"]
+# waldo-bar is older than Waldo.app and not part of it.
+members = ["crates/waldo-core", "crates/waldo-runtime", "crates/waldo", "crates/waldo-bar"]
 default-members = ["crates/waldo"]
 
 [workspace.package]
@@ -15,6 +16,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 base64 = "0.22"
 waldo-core = { path = "crates/waldo-core", version = "1.0.0" }
+waldo-runtime = { path = "crates/waldo-runtime", version = "1.0.0" }
 
 [profile.release]
 opt-level = 3

@@ -17,7 +17,7 @@ use gpui::{
     KeyDownEvent, Render, ScrollHandle, SharedString, TitlebarOptions, Window, WindowBounds,
     WindowOptions,
 };
-use waldo_core::state;
+use waldo_runtime::state;
 use run::Ev;
 use std::time::Duration;
 use theme::{theme, Theme, BODY_SMALL, HEADER_BAR, LABEL_SMALL, RADIUS_CONTROL, TOP_BAR_LEADING};

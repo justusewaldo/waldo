@@ -1,0 +1,4252 @@
+<!doctype html>
+<!--
+  The overlay page: Waldo at work, drawn over a whole display while an agent
+  acts. The waldo-overlay helper (overlay.swift) shows one copy per display
+  and calls waldo.handle(message) for each event. Nothing here takes a click:
+  the window lets every click through, and the helper holds the person's
+  input on its own.
+
+  Waldo himself is the shared Waldo: his rig, his moves, his camera, his
+  thinking, and his effects. The waldo-motion block below is built from
+  src/lib/waldo in justusewaldo/website by npm run motion. Edit it there,
+  never here. This page wires him to the session: the director plays each
+  message, and the page draws the bar, the trail, and the rest.
+
+  Messages in:  screen, show, act, result, gate, blocked, stopped, end,
+                touch, idle, shutter, card, and the rest in handle().
+  Messages out: ready, landed, control-rect, card.
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<style>
+  :root {
+    --ink: #1B1A18;
+    --orange: #FF6A2B;
+    --butter: #FFE9A6;
+    --sans: system-ui, -apple-system, "SF Pro Text", "Helvetica Neue", Arial, sans-serif;
+    --round: ui-rounded, "SF Pro Rounded", system-ui, -apple-system, sans-serif;
+    --pop: 3px 3px 0 var(--ink);
+    --spring: cubic-bezier(.2, 1.5, .35, 1);
+  }
+  html, body { margin: 0; width: 100%; height: 100%; overflow: hidden; background: transparent; }
+  body { opacity: 0; transition: opacity .28s ease; -webkit-user-select: none; user-select: none; cursor: default; }
+  body.on, body.asking { opacity: 1; }
+  body.not-main.asking { opacity: 0; pointer-events: none; }
+  .defs { position: absolute; width: 0; height: 0; }
+
+  /* the edge of the display glows while Waldo has the controls */
+  .frame {
+    position: fixed; inset: 0; border-radius: 12px; pointer-events: none; opacity: 0;
+    box-shadow: inset 0 0 0 3px rgba(255, 106, 43, .95), inset 0 0 46px 8px rgba(255, 106, 43, .26);
+    transition: opacity .28s ease, box-shadow .3s;
+  }
+  body.on .frame { opacity: 1; }
+  body.gate .frame, body.watch .frame { box-shadow: inset 0 0 0 3px rgba(255, 106, 43, .45), inset 0 0 30px 4px rgba(255, 106, 43, .12); }
+
+  /* what the agent says, as Waldo's words (the website's speech bubble) */
+  .speech {
+    position: fixed; left: 0; top: 0; max-width: 300px; z-index: 3; pointer-events: none;
+    padding: 9px 13px; border-radius: 16px;
+    background: #fff; border: 2px solid var(--ink); box-shadow: var(--pop);
+    font: 650 14px/1.32 var(--round); color: var(--ink);
+    opacity: 0; transform: scale(.4); transform-origin: 92% 100%;
+    transition: opacity .15s, transform .35s var(--spring);
+  }
+  .speech::after {
+    content: ""; position: absolute; right: 9%; bottom: -9px; width: 14px; height: 14px;
+    background: #fff; border-right: 2px solid var(--ink); border-bottom: 2px solid var(--ink);
+    transform: rotate(45deg) skew(8deg, 8deg);
+  }
+  .speech.on { opacity: 1; transform: scale(1); }
+
+  /* the persistent bottom deck: sticker, live step trail, answer card, and the bar */
+  .deck {
+    position: fixed; left: 50%; bottom: calc(var(--dock-bottom, 0px) + 20px); z-index: 4;
+    transform: translateX(-50%);
+    width: min(740px, calc(100vw - 48px));
+    display: flex; flex-direction: column; align-items: stretch; gap: 10px;
+  }
+  body.not-main .trail, body.not-main .answer { display: none !important; }
+  .trail {
+    display: none; flex-direction: column; gap: 6px;
+    background: rgba(255, 255, 255, .96); border: 2px solid var(--ink); border-radius: 18px; box-shadow: var(--pop);
+    padding: 10px 14px 11px; color: var(--ink);
+    animation: rise .3s var(--spring) both;
+  }
+  body.on:not(.asking) .trail.on { display: flex; }
+  .trail-head {
+    display: flex; align-items: baseline; gap: 10px;
+    font: 700 13px/1.3 var(--round); color: var(--ink);
+    padding-bottom: 5px; border-bottom: 1.5px solid rgba(27, 26, 24, .1);
+  }
+  .trail-prompt {
+    flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  .trail-prompt::before { content: "> "; color: var(--orange); font-weight: 800; }
+  .trail-meta { flex: none; font: 600 12px var(--round); color: #8B847A; white-space: nowrap; }
+  .trail-list {
+    display: flex; flex-direction: column; gap: 4px;
+    max-height: 136px; overflow-y: auto;
+    font: 500 13.5px/1.38 var(--sans);
+  }
+  .trail-row { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
+  .trail-mark {
+    flex: none; width: 14px; text-align: center;
+    font: 700 12px var(--round); color: #8B847A;
+  }
+  .trail-row.active .trail-mark { color: var(--orange); animation: pulse 1.1s ease-in-out infinite; }
+  .trail-row.verified .trail-mark { color: #1E7B3B; }
+  .trail-row.error .trail-mark, .trail-row.error .trail-label { color: #C83228; }
+  .trail-row.say .trail-mark { color: var(--ink); }
+  .trail-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .trail-row.say .trail-label { white-space: normal; font-weight: 550; }
+  @keyframes pulse { 0%, 100% { opacity: 1; transform: scale(1); } 50% { opacity: .4; transform: scale(.82); } }
+
+  .answer {
+    display: none; flex-direction: column; gap: 8px;
+    background: #fff; border: 2px solid var(--ink); border-radius: 18px; box-shadow: var(--pop);
+    padding: 12px 16px 14px; color: var(--ink);
+    animation: rise .35s var(--spring) both;
+  }
+  body.asking .answer.on { display: flex; }
+  .answer-head { display: flex; align-items: center; gap: 8px; font: 700 13px var(--round); }
+  .answer-head svg { width: 17px; height: 20px; }
+  .answer-head span { margin-left: auto; font-weight: 600; color: #8B847A; }
+  .answer-steps {
+    display: none; flex-direction: column; gap: 3px;
+    max-height: 92px; overflow-y: auto;
+    padding: 6px 10px; border-radius: 10px;
+    background: rgba(27, 26, 24, .045);
+    font: 500 12.5px/1.35 var(--sans); color: #544F48;
+  }
+  .answer-steps.on { display: flex; }
+  .answer-text { font: 500 15px/1.5 var(--sans); white-space: pre-wrap; overflow: auto; max-height: calc(var(--ask-max, 520px) - 180px); -webkit-user-select: text; user-select: text; }
+  @keyframes wave { 25% { transform: rotate(-14deg); } 75% { transform: rotate(12deg); } }
+  @keyframes rise { from { opacity: 0; transform: translateY(14px) scale(.97); } }
+  .bar-ask input {
+    flex: 1; min-width: 140px; border: 0; outline: 0; background: transparent; color: #fff;
+    font: 500 16.5px var(--sans); caret-color: var(--orange);
+  }
+  .bar-ask input::placeholder { color: rgba(242, 238, 232, .45); }
+  .ask-model {
+    display: inline-flex; align-items: center; gap: 6px; flex: 0 1 auto; min-width: 0; max-width: 220px;
+    padding: 5px 10px 5px 11px; border-radius: 999px; border: 1px solid rgba(255, 255, 255, .1);
+    background: rgba(255, 255, 255, .08); color: rgba(242, 238, 232, .88);
+    font: 650 12.5px var(--round); cursor: pointer; outline: none; white-space: nowrap;
+    transition: background .18s, color .18s, border-color .18s;
+  }
+  .ask-model:hover, .ask-model.open {
+    background: rgba(255, 255, 255, .15); color: #fff; border-color: rgba(255, 255, 255, .24);
+  }
+  .ask-model.open {
+    background: rgba(255, 106, 43, .2); border-color: rgba(255, 106, 43, .55); color: #FFD9C7;
+  }
+  .ask-via {
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0;
+  }
+  .ask-think {
+    display: none; flex: none; padding: 1px 5.5px 1.5px; border-radius: 5px;
+    background: rgba(255, 106, 43, .26); color: #FFB390;
+    font: 750 10px var(--round); letter-spacing: .01em;
+  }
+  .ask-think.on { display: inline-block; }
+  .ask-caret {
+    width: 9px; height: 6px; flex: none; opacity: .65;
+    transition: transform .18s ease, opacity .18s;
+  }
+  .ask-model:hover .ask-caret, .ask-model.open .ask-caret { opacity: 1; }
+  .ask-model.open .ask-caret { transform: rotate(180deg); }
+  .ask-go { display: inline-flex; align-items: center; flex: none; padding: 6px 9px; border-radius: 999px; background: rgba(255, 255, 255, .09); }
+  .ask-go kbd { font: 700 11.5px var(--round); padding: 2px 6.5px 2.5px; border-radius: 6px; background: #F2EEE8; color: var(--ink); box-shadow: 0 2px 0 rgba(0, 0, 0, .5); }
+
+  /* inline provider / model / thinking popover above the bar */
+  .picker {
+    display: none; flex-direction: column; gap: 8px;
+    padding: 10px 12px; border-radius: 18px;
+    background: rgba(26, 25, 24, .97); color: #F2EEE8;
+    box-shadow: 0 16px 34px -10px rgba(0, 0, 0, .5), 0 0 0 1px rgba(255, 255, 255, .1) inset;
+    animation: rise .22s var(--spring) both;
+  }
+  body.asking .picker.on { display: flex; }
+  body.not-main .picker { display: none !important; }
+  .picker-top {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
+  }
+  .picker-providers {
+    display: flex; align-items: center; gap: 4px; flex-wrap: wrap;
+  }
+  .picker-prov {
+    display: inline-flex; align-items: center; gap: 5.5px;
+    padding: 4.5px 10px; border-radius: 999px; border: 1px solid rgba(255, 255, 255, .08);
+    background: rgba(255, 255, 255, .06); color: rgba(242, 238, 232, .72);
+    font: 650 12px var(--round); cursor: pointer; outline: none;
+    transition: background .15s, color .15s, border-color .15s;
+  }
+  .picker-prov:hover { background: rgba(255, 255, 255, .13); color: #fff; }
+  .picker-prov.active {
+    background: rgba(255, 106, 43, .22); color: #fff; border-color: rgba(255, 106, 43, .65);
+  }
+  .picker-prov.unready { opacity: .55; }
+  .picker-prov-dot {
+    width: 6px; height: 6px; border-radius: 50%; flex: none;
+    background: rgba(242, 238, 232, .28);
+  }
+  .picker-prov.ready .picker-prov-dot { background: #32D74B; }
+  .picker-prov.active .picker-prov-dot { background: var(--orange); box-shadow: 0 0 6px rgba(255, 106, 43, .8); }
+  .picker-thinking {
+    display: inline-flex; align-items: center; gap: 6px; margin-left: auto;
+  }
+  .picker-think-label {
+    font: 650 11px var(--round); color: rgba(242, 238, 232, .48); text-transform: uppercase; letter-spacing: .04em;
+  }
+  .picker-think-seg {
+    display: inline-flex; align-items: center; gap: 2px;
+    padding: 2px; border-radius: 999px; background: rgba(255, 255, 255, .07);
+    border: 1px solid rgba(255, 255, 255, .07);
+  }
+  .picker-think-btn {
+    padding: 3px 8.5px; border-radius: 999px; border: 0;
+    background: transparent; color: rgba(242, 238, 232, .65);
+    font: 650 11.5px var(--round); cursor: pointer; outline: none;
+    transition: background .15s, color .15s;
+  }
+  .picker-think-btn:hover { color: #fff; }
+  .picker-think-btn.active {
+    background: var(--orange); color: #fff;
+  }
+  .picker-models {
+    display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 6px;
+    max-height: 240px; overflow-y: auto;
+  }
+  .picker-model {
+    display: flex; flex-direction: column; align-items: flex-start; gap: 1.5px;
+    padding: 7px 10px; border-radius: 11px; border: 1px solid rgba(255, 255, 255, .08);
+    background: rgba(255, 255, 255, .05); color: #F2EEE8; text-align: left;
+    cursor: pointer; outline: none; min-width: 0;
+    transition: background .15s, border-color .15s;
+  }
+  .picker-model:hover { background: rgba(255, 255, 255, .1); border-color: rgba(255, 255, 255, .18); }
+  .picker-model.active {
+    background: rgba(255, 106, 43, .18); border-color: rgba(255, 106, 43, .65);
+  }
+  .pm-name {
+    font: 650 12.5px/1.2 var(--round); color: #fff; width: 100%;
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  .picker-model.active .pm-name { color: #FFB390; }
+  .pm-note {
+    font: 500 11px/1.2 var(--sans); color: rgba(242, 238, 232, .5); width: 100%;
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  .picker-hint {
+    display: none; font: 500 11.5px/1.35 var(--sans); color: #FFB390;
+    padding: 5px 9px; border-radius: 8px; background: rgba(255, 106, 43, .12);
+  }
+  .picker-hint.on { display: block; }
+  .bar-bypass {
+    display: inline-flex; align-items: center; gap: 6px; flex: none;
+    padding: 5px 10px 5px 9px; border-radius: 999px; border: 1px solid rgba(255, 255, 255, .08);
+    background: rgba(255, 255, 255, .08); color: rgba(242, 238, 232, .68);
+    font: 650 12.5px var(--round); cursor: pointer; outline: none;
+    transition: background .18s, color .18s, border-color .18s;
+  }
+  .bar-bypass:hover { background: rgba(255, 255, 255, .14); color: #F2EEE8; }
+  .bar-bypass kbd {
+    font: 700 10.5px var(--round); padding: 1.5px 5.5px 2px; border-radius: 5px;
+    background: rgba(242, 238, 232, .14); color: rgba(242, 238, 232, .8);
+  }
+  .bypass-dot {
+    width: 7px; height: 7px; border-radius: 50%; flex: none;
+    background: rgba(242, 238, 232, .34); transition: background .18s, box-shadow .18s;
+  }
+  body.bypass .bar-bypass {
+    background: rgba(255, 106, 43, .22); color: #FF8C5A; border-color: rgba(255, 106, 43, .55);
+  }
+  body.bypass .bar-bypass kbd {
+    background: rgba(255, 106, 43, .28); color: #FFD2BD;
+  }
+  body.bypass .bypass-dot {
+    background: var(--orange); box-shadow: 0 0 8px rgba(255, 106, 43, .75);
+  }
+  body.nocontrols #barBypass, body.gate #barBypass { display: none; }
+
+  body.stopped .frame { box-shadow: inset 0 0 0 3px rgba(255, 59, 48, .9), inset 0 0 46px 8px rgba(255, 59, 48, .22); }
+  body.paused .frame { box-shadow: inset 0 0 0 3px rgba(255, 106, 43, .4), inset 0 0 26px 3px rgba(255, 106, 43, .1); }
+
+  /* right-edge panic proximity glow and shockwave flash */
+  .panic-edge {
+    position: fixed; top: 0; right: 0; bottom: 0; width: 160px; z-index: 5; pointer-events: none;
+    opacity: 0; transition: opacity .14s ease;
+    background: radial-gradient(
+      calc(40px + 95px * var(--panic-p, 0)) calc(120px + 180px * var(--panic-p, 0)) at 100% var(--panic-y, 50%),
+      rgba(255, 59, 48, calc(.62 * var(--panic-p, 0))),
+      rgba(255, 59, 48, 0) 74%
+    );
+  }
+  .panic-edge.near, .panic-edge.hit { opacity: 1; }
+  .panic-rail {
+    position: absolute; top: 0; right: 0; bottom: 0;
+    width: calc(3px + 7px * var(--panic-p, 0));
+    background: linear-gradient(180deg, rgba(255, 59, 48, .2), #FF3B30 50%, rgba(255, 59, 48, .2));
+    box-shadow: -3px 0 calc(16px + 42px * var(--panic-p, 0)) calc(2px + 10px * var(--panic-p, 0)) rgba(255, 59, 48, calc(.25 + .6 * var(--panic-p, 0)));
+  }
+  .panic-tag {
+    position: absolute; right: 14px; top: var(--panic-y, 50%);
+    display: inline-flex; align-items: center; gap: 6px;
+    padding: 5px 11px; border-radius: 999px; white-space: nowrap;
+    background: #FF3B30; color: #fff; border: 2px solid var(--ink); box-shadow: var(--pop);
+    font: 750 12.5px var(--round); letter-spacing: .01em;
+    opacity: var(--panic-tag, 0);
+    transform: translate(calc((1 - var(--panic-tag, 0)) * 120%), -50%) scale(calc(.86 + .14 * var(--panic-tag, 0)));
+  }
+  .panic-tag i {
+    width: 8px; height: 8px; border-radius: 2px; background: #fff; flex: none;
+  }
+  .panic-edge.hit { animation: panicSweep .62s cubic-bezier(.16, .88, .3, 1) forwards; }
+  .panic-edge.hit .panic-rail {
+    width: 14px; background: #FF3B30;
+    box-shadow: -8px 0 90px 28px rgba(255, 59, 48, .92);
+  }
+  @keyframes panicSweep {
+    0% { opacity: 1; transform: scaleX(1.35); transform-origin: 100% 50%; }
+    24% { opacity: 1; transform: scaleX(1.8); }
+    100% { opacity: 0; transform: scaleX(1); }
+  }
+  .sticker.panic {
+    background: #FF3B30; color: #fff; border-color: var(--ink);
+  }
+
+  /* the ring around what Waldo is about to press */
+  .ring {
+    position: fixed; pointer-events: none; opacity: 0;
+    border: 3px solid var(--orange); border-radius: 8px;
+    box-shadow: 0 0 0 6px rgba(255, 106, 43, .18);
+    transform: scale(1.35); transition: opacity .2s, transform .45s var(--spring);
+  }
+  .ring.on { opacity: 1; transform: scale(1); }
+
+  /* Waldo himself */
+  .waldo { position: fixed; left: 0; top: 0; width: 100vw; height: 100vh; overflow: visible; pointer-events: none; opacity: 0; transition: opacity .24s ease; }
+  body.on .waldo { opacity: 1; }
+
+  /* the layers for his effects and his thought cloud: under him, and over him */
+  .fx { position: fixed; left: 0; top: 0; width: 0; height: 0; }
+
+  /* he checks his own work */
+  .verdict {
+    position: fixed; padding: 4px 10px; border-radius: 999px; white-space: nowrap; pointer-events: none;
+    font: 700 12px var(--round); background: #DDF5E5; color: #1E7B3B; border: 1.5px solid #9ED8B1;
+    opacity: 0; transform: translate(-50%, -100%) scale(.6); transition: opacity .2s, transform .35s var(--spring);
+  }
+  .verdict.on { opacity: 1; transform: translate(-50%, -100%) scale(1); }
+
+  /* what to do if you need the controls back */
+  .sticker {
+    align-self: center;
+    padding: 8px 15px; border-radius: 999px; white-space: nowrap; pointer-events: none;
+    background: var(--butter); border: 2px solid var(--ink); box-shadow: var(--pop);
+    font: 700 14px var(--round); color: var(--ink);
+    display: none; transform: rotate(-2deg);
+  }
+  .sticker.on { display: inline-block; animation: rise .3s var(--spring) both; }
+  .sticker.nudge { animation: nudge .45s; }
+  @keyframes nudge {
+    20% { transform: translateX(-9px) rotate(-5deg); }
+    45% { transform: translateX(8px) rotate(1deg); }
+    70% { transform: translateX(-4px) rotate(-3deg); }
+  }
+
+  /* the persistent bar: switches in place between input and live status */
+  .bar {
+    display: flex; align-items: center; gap: 12px;
+    height: 56px; padding: 0 8px 0 16px; border-radius: 999px;
+    background: rgba(26, 25, 24, .96); color: #F2EEE8;
+    box-shadow: 0 14px 30px -10px rgba(0, 0, 0, .45), 0 0 0 1px rgba(255, 255, 255, .07) inset;
+    font: 500 14.5px var(--sans); white-space: nowrap;
+  }
+  .bar-glove { width: 22px; height: 26px; flex: none; transform-origin: 50% 90%; }
+  .bar-ask { display: none; flex: 1; min-width: 0; align-items: center; gap: 8px; }
+  body.asking .bar-ask { display: flex; }
+  .bar-live { display: none; flex: 1; min-width: 0; align-items: center; gap: 10px; }
+  body.on:not(.asking) .bar-live { display: flex; }
+  .bar-step {
+    display: none; flex: none; padding: 3px 9px; border-radius: 999px;
+    background: rgba(255, 106, 43, .2); color: var(--orange);
+    font: 700 12px var(--round);
+  }
+  .bar-step.on { display: inline-flex; }
+  .bar-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; font: 550 15px var(--sans); }
+  /* the person's own control: pause, and play again */
+  .bar-ctl {
+    display: inline-flex; align-items: center; gap: 8px; margin-left: 6px;
+    padding: 6px 12px 6px 8px; border-radius: 999px; background: rgba(255, 255, 255, .09);
+    font: 650 14px var(--round); color: #F2EEE8;
+    transition: background .2s;
+  }
+  .bar-ctl kbd {
+    font: 700 11.5px var(--round); padding: 2px 7px 3px; border-radius: 6px;
+    background: #F2EEE8; color: var(--ink); box-shadow: 0 2px 0 rgba(0, 0, 0, .5);
+  }
+  .ctl-icon { position: relative; width: 22px; height: 22px; border-radius: 50%; background: #F2EEE8; flex: none; }
+  /* pause: two bars */
+  .ctl-icon::before, .ctl-icon::after {
+    content: ""; position: absolute; top: 6px; width: 3.5px; height: 10px; border-radius: 1.5px; background: var(--ink);
+  }
+  .ctl-icon::before { left: 6.5px; }
+  .ctl-icon::after { left: 12px; }
+  /* play: a triangle */
+  body.paused .ctl-icon::before, body.stopped .ctl-icon::before {
+    left: 8px; top: 5.5px; width: 0; height: 0; border-radius: 0; background: none;
+    border-left: 9px solid #fff; border-top: 5.5px solid transparent; border-bottom: 5.5px solid transparent;
+  }
+  body.paused .ctl-icon::after, body.stopped .ctl-icon::after { display: none; }
+  body.paused .ctl-icon, body.stopped .ctl-icon { background: var(--orange); }
+  body.paused .bar-ctl, body.stopped .bar-ctl { background: rgba(255, 106, 43, .22); }
+  body.paused .bar-ctl kbd, body.stopped .bar-ctl kbd, body.watch .bar-ctl kbd, body.free .bar-ctl kbd { display: none; }
+  body.nocontrols .bar-ctl, body.gate .bar-ctl { display: none; }
+  /* Stop: beside Play while paused, so a pause can end the task in one click */
+  .bar-stop {
+    display: none; align-items: center; gap: 8px;
+    padding: 6px 12px 6px 8px; border-radius: 999px; background: rgba(255, 59, 48, .2);
+    font: 650 14px var(--round); color: #F2EEE8;
+  }
+  .stop-icon { position: relative; width: 22px; height: 22px; border-radius: 50%; background: #FF3B30; flex: none; }
+  .stop-icon::before { content: ""; position: absolute; left: 7px; top: 7px; width: 8px; height: 8px; border-radius: 1.5px; background: #fff; }
+  body.paused .bar-stop { display: inline-flex; }
+  body.nocontrols .bar-stop, body.gate .bar-stop { display: none; }
+  .bar-clock { display: inline-flex; align-items: center; gap: 7px; padding: 6px 13px 6px 10px; border-radius: 999px; background: rgba(255, 255, 255, .09); }
+  .bar-clock svg { width: 17px; height: 17px; color: var(--orange); }
+  .bar-clock b { font: 650 19px var(--round); font-variant-numeric: tabular-nums; letter-spacing: .01em; color: #fff; min-width: 40px; }
+  body.stopped .bar-clock svg { color: #FF3B30; }
+  .bar-text.dots::after { content: ""; display: inline-block; width: 1.2em; text-align: left; animation: ellipsis 1.4s steps(4, end) infinite; }
+  @keyframes ellipsis { 0% { content: ""; } 25% { content: "."; } 50% { content: ".."; } 75%, 100% { content: "..."; } }
+
+  /* Steer: beside Pause, so the person can point the AI another way mid task */
+  .bar-steer {
+    display: inline-flex; align-items: center; gap: 7px;
+    padding: 6px 12px 6px 8px; border-radius: 999px; background: rgba(255, 233, 166, .14);
+    font: 650 14px var(--round); color: #F2EEE8;
+    transition: background .2s;
+  }
+  .steer-icon { position: relative; width: 22px; height: 22px; border-radius: 50%; background: var(--butter); flex: none; }
+  .steer-icon::before {
+    content: ""; position: absolute; left: 6px; top: 5.5px; width: 7px; height: 7px;
+    border-top: 2.6px solid var(--ink); border-right: 2.6px solid var(--ink); border-radius: 1px;
+    transform: translate(1px, 2px) rotate(45deg);
+  }
+  body.stopped .bar-steer, body.gate .bar-steer, body.nocontrols .bar-steer, body.steering .bar-steer { display: none; }
+  .steer {
+    display: none; flex-direction: column; gap: 8px;
+    padding: 12px 14px 11px; border-radius: 18px;
+    background: var(--butter); color: var(--ink); border: 2px solid var(--ink); box-shadow: var(--pop);
+    animation: rise .28s var(--spring) both;
+  }
+  body.on.steering:not(.asking) .steer { display: flex; }
+  body.not-main .steer { display: none !important; }
+  .steer-head { display: flex; align-items: baseline; gap: 10px; font: 750 14px var(--round); }
+  .steer-head span { font: 550 12.5px var(--sans); color: #5E574D; }
+  .steer-row {
+    display: flex; align-items: center; gap: 8px;
+    padding: 8px 8px 8px 14px; border-radius: 999px; background: #fff; border: 1.5px solid var(--ink);
+  }
+  .steer-row input {
+    flex: 1; min-width: 0; border: 0; outline: 0; background: transparent; color: var(--ink);
+    font: 500 16px var(--sans); caret-color: var(--orange); -webkit-user-select: text; user-select: text;
+  }
+  .steer-row .ask-go { background: rgba(27, 26, 24, .08); }
+  .steer-foot { font: 550 12px var(--sans); color: #5E574D; }
+  .trail-row.steer .trail-mark { color: var(--orange); }
+  .trail-row.steer .trail-label { font-weight: 650; white-space: normal; }
+
+  /* History and workflows: a panel above the box */
+  .ask-lib {
+    display: inline-flex; align-items: center; gap: 6px; flex: none;
+    padding: 5px 10px 5px 9px; border-radius: 999px; border: 1px solid rgba(255, 255, 255, .08);
+    background: rgba(255, 255, 255, .08); color: rgba(242, 238, 232, .78);
+    font: 650 12.5px var(--round); cursor: pointer; outline: none;
+    transition: background .18s, color .18s, border-color .18s;
+  }
+  .ask-lib svg { width: 14px; height: 14px; color: var(--orange); }
+  .ask-lib kbd {
+    font: 700 10.5px var(--round); padding: 1.5px 5.5px 2px; border-radius: 5px;
+    background: rgba(242, 238, 232, .14); color: rgba(242, 238, 232, .8);
+  }
+  .ask-lib:hover { background: rgba(255, 255, 255, .14); color: #fff; }
+  .ask-lib.open { background: rgba(255, 106, 43, .2); border-color: rgba(255, 106, 43, .55); color: #FFD9C7; }
+  .library {
+    display: none; flex-direction: column; gap: 8px;
+    padding: 10px 12px; border-radius: 18px;
+    background: rgba(26, 25, 24, .97); color: #F2EEE8;
+    box-shadow: 0 16px 34px -10px rgba(0, 0, 0, .5), 0 0 0 1px rgba(255, 255, 255, .1) inset;
+    animation: rise .22s var(--spring) both;
+  }
+  body.asking .library.on { display: flex; }
+  body.not-main .library { display: none !important; }
+  .lib-top { display: flex; align-items: center; gap: 8px; }
+  .lib-tabs { display: inline-flex; gap: 2px; padding: 2px; border-radius: 999px; background: rgba(255, 255, 255, .07); }
+  .lib-tab {
+    padding: 4px 11px; border-radius: 999px; border: 0; background: transparent; color: rgba(242, 238, 232, .65);
+    font: 650 12px var(--round); cursor: pointer; outline: none;
+  }
+  .lib-tab b { font-weight: 700; color: rgba(242, 238, 232, .45); margin-left: 4px; }
+  .lib-tab.active { background: var(--orange); color: #fff; }
+  .lib-tab.active b { color: rgba(255, 255, 255, .8); }
+  .lib-btn {
+    padding: 4px 10px; border-radius: 999px; border: 1px solid rgba(255, 255, 255, .12);
+    background: rgba(255, 255, 255, .07); color: #F2EEE8; font: 650 11.5px var(--round);
+    cursor: pointer; outline: none; white-space: nowrap;
+  }
+  .lib-btn:hover { background: rgba(255, 255, 255, .15); }
+  .lib-btn.go { background: rgba(255, 106, 43, .25); border-color: rgba(255, 106, 43, .6); color: #FFD9C7; }
+  .lib-btn.go:hover { background: rgba(255, 106, 43, .4); color: #fff; }
+  .lib-btn.x { padding: 4px 8px; color: rgba(242, 238, 232, .55); }
+  .lib-btn.x:hover { color: #FF8C82; }
+  .lib-top .lib-btn { margin-left: auto; }
+  .lib-top .lib-btn[hidden] { display: none; }
+  .lib-name { display: none; align-items: center; gap: 6px; }
+  .lib-name.on { display: flex; }
+  .lib-name input {
+    flex: 1; min-width: 0; padding: 6px 11px; border-radius: 10px; border: 1px solid rgba(255, 106, 43, .6);
+    background: rgba(255, 255, 255, .06); color: #fff; outline: 0; font: 550 13.5px var(--sans);
+    -webkit-user-select: text; user-select: text;
+  }
+  .lib-list { display: flex; flex-direction: column; gap: 4px; max-height: 288px; overflow-y: auto; }
+  .lib-row {
+    display: flex; align-items: center; gap: 10px; padding: 7px 8px 7px 10px; border-radius: 11px;
+    background: rgba(255, 255, 255, .04); border: 1px solid rgba(255, 255, 255, .05); cursor: pointer;
+  }
+  .lib-row:hover { background: rgba(255, 255, 255, .09); border-color: rgba(255, 255, 255, .14); }
+  .lib-dot { width: 7px; height: 7px; border-radius: 50%; flex: none; background: #32D74B; }
+  .lib-dot.stopped { background: #FF3B30; }
+  .lib-dot.failed { background: var(--orange); }
+  .lib-dot.flow { background: var(--butter); }
+  .lib-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+  .lib-title { font: 650 13px/1.25 var(--round); color: #fff; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .lib-sub { font: 500 11.5px/1.25 var(--sans); color: rgba(242, 238, 232, .5); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .lib-acts { display: flex; gap: 4px; flex: none; }
+  .lib-empty { padding: 14px 10px; font: 500 12.5px/1.4 var(--sans); color: rgba(242, 238, 232, .55); text-align: center; }
+  .lib-notice { display: none; font: 550 11.5px/1.35 var(--sans); color: #FFD9C7; padding: 5px 9px; border-radius: 8px; background: rgba(255, 106, 43, .14); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .lib-notice.on { display: block; }
+  .ans-act {
+    padding: 2px 9px; border-radius: 999px; border: 1.5px solid rgba(27, 26, 24, .2); background: transparent;
+    font: 650 11.5px var(--round); color: var(--ink); cursor: pointer; outline: none;
+  }
+  .ans-act:hover { background: var(--butter); border-color: var(--ink); }
+  .ans-act[hidden] { display: none; }
+
+  /* cards: questions, the goal, and a small decision. White is Waldo asking.
+     Butter is what the person picked. */
+  .card {
+    display: none; flex-direction: column; gap: 12px;
+    background: #fff; border: 2px solid var(--ink); border-radius: 20px; box-shadow: var(--pop);
+    padding: 15px 18px 16px; color: var(--ink);
+    max-height: calc(var(--ask-max, 520px) + 40px); overflow-y: auto;
+    animation: rise .32s var(--spring) both;
+  }
+  body.on.carding:not(.asking) .card { display: flex; }
+  body.carding .trail, body.not-main .card { display: none !important; }
+  body.carding .bar-ctl, body.carding .bar-steer, body.carding .bar-bypass { display: none; }
+  .card-head { display: flex; align-items: center; gap: 8px; font: 700 13px var(--round); color: #6B655C; }
+  .card-head svg { width: 17px; height: 20px; }
+  .card-head span { margin-left: auto; font-weight: 600; color: #8B847A; font-variant-numeric: tabular-nums; }
+  .card-title { font: 750 20px/1.25 var(--round); letter-spacing: -.01em; }
+  .card-q { display: flex; flex-direction: column; gap: 7px; }
+  .card-q > b { font: 650 15px/1.35 var(--round); }
+  .card-opts { display: flex; flex-wrap: wrap; gap: 7px; }
+  .opt {
+    padding: 7px 14px 8px; border-radius: 999px; border: 1.5px solid #D9D2C6; background: #fff; color: var(--ink);
+    font: 650 14px var(--round); cursor: pointer; outline: none; transition: border-color .15s, background .15s;
+  }
+  .opt:hover { border-color: var(--ink); }
+  .opt.on { background: var(--butter); border-color: var(--ink); box-shadow: 0 0 0 .5px var(--ink); }
+  .opt:focus-visible, .cbtn:focus-visible { box-shadow: 0 0 0 3px rgba(255, 106, 43, .45); }
+  .card input {
+    min-width: 0; border: 1.5px solid var(--ink); border-radius: 999px; outline: 0; background: #fff; color: var(--ink);
+    padding: 7px 14px 8px; font: 500 14.5px var(--sans); caret-color: var(--orange); -webkit-user-select: text; user-select: text;
+  }
+  .card-list { display: flex; flex-direction: column; gap: 7px; margin: 0; padding: 0; list-style: none; }
+  .card-list li { display: flex; align-items: baseline; gap: 10px; font: 500 15px/1.4 var(--sans); }
+  .card-list li::before { content: ""; flex: none; width: 11px; height: 11px; border-radius: 50%; border: 2px solid var(--orange); transform: translateY(1px); }
+  .card-off { font: 500 13.5px/1.45 var(--sans); color: #544F48; }
+  .card-off b, .card-label { font: 700 12.5px var(--round); color: #8B847A; }
+  .card-foot { display: flex; align-items: center; gap: 9px; flex-wrap: wrap; }
+  .card-foot span { margin-left: auto; font: 550 12px var(--sans); color: #8B847A; }
+  .cbtn {
+    padding: 8px 17px 9px; border-radius: 999px; border: 2px solid var(--ink); background: var(--orange); color: #fff;
+    font: 700 14.5px var(--round); box-shadow: 2px 2px 0 var(--ink); cursor: pointer; outline: none;
+  }
+  .cbtn:active { transform: translate(1px, 1px); box-shadow: 1px 1px 0 var(--ink); }
+  .cbtn.line { background: #fff; color: var(--ink); }
+  .card-change { display: none; }
+  .card-change.on { display: flex; }
+  .card-change input { flex: 1; }
+
+  /* the audit: each check in the goal, with its proof */
+  .report { display: none; flex-direction: column; gap: 11px; overflow-y: auto; max-height: calc(var(--ask-max, 520px) - 150px); padding: 0 4px 4px 0; }
+  .report.on { display: flex; }
+  .checks { display: flex; flex-direction: column; gap: 9px; }
+  .check { display: grid; grid-template-columns: 22px 1fr; gap: 1px 10px; align-items: start; }
+  .check i {
+    grid-row: 1 / 3; width: 20px; height: 20px; border-radius: 50%; margin-top: 1px;
+    display: grid; place-items: center; font: 800 12px var(--round); font-style: normal;
+    background: #DDF5E5; color: #1E7B3B; border: 1.5px solid #9ED8B1;
+  }
+  .check.no i { background: #FFE1DE; color: #C83228; border-color: #F2B4AE; }
+  .check.not_sure i { background: var(--butter); color: #7A5B00; border-color: #E2C566; }
+  .check b { font: 650 15px/1.4 var(--round); }
+  .check span { font: 500 13.5px/1.4 var(--sans); color: #6B655C; -webkit-user-select: text; user-select: text; }
+  .for-you { display: flex; flex-direction: column; gap: 5px; padding: 10px 14px 11px; border-radius: 14px; background: #FFF6D9; border: 1.5px solid #EBD48A; font: 500 14px/1.4 var(--sans); -webkit-user-select: text; user-select: text; }
+  .for-you b { font: 700 13px var(--round); }
+  .picker-spend { font: 550 11.5px var(--sans); color: rgba(242, 238, 232, .55); padding: 0 2px; }
+
+  /* Reduce motion: he still shows what he does, without the moves */
+  @media (prefers-reduced-motion: reduce) {
+    .panic-edge.hit, .sticker.nudge, .answer, .card, .trail, .bar, .trail-row.active .trail-mark { animation: none !important; }
+    body, .frame, .waldo, .ring, .verdict, .sticker, .speech, .panic-edge { transition-duration: 0s !important; }
+  }
+
+</style>
+</head>
+<body aria-hidden="true">
+<svg class="defs" aria-hidden="true">
+  <defs>
+    <g id="gl-shapes">
+      <path d="M-28 -20V-67A9 9 0 0 1 -10 -67V-20Z"/>
+      <path d="M-9 -20V-73A9 9 0 0 1 9 -73V-20Z"/>
+      <path d="M10 -20V-65A9 9 0 0 1 28 -65V-20Z"/>
+      <path transform="rotate(-58 -26 -2)" d="M-34.5 4V-33.5A8.5 8.5 0 0 1 -17.5 -33.5V4Z"/>
+      <rect x="-30" y="-36" width="60" height="52" rx="22"/>
+      <rect x="-34" y="10" width="68" height="22" rx="10"/>
+    </g>
+    <symbol id="glove" viewBox="-72 -92 116 130">
+      <use href="#gl-shapes" fill="#1B1A18" stroke="#1B1A18" stroke-width="7" stroke-linejoin="round"/>
+      <use href="#gl-shapes" fill="#fff"/>
+      <rect x="-34" y="10" width="68" height="22" rx="10" fill="#FF6A2B"/>
+      <path d="M-25 21H25" stroke="#fff" stroke-opacity=".5" stroke-width="3" stroke-linecap="round"/>
+      <circle cx="-11" cy="-10" r="8.5" fill="#fff" stroke="#1B1A18" stroke-width="2.5"/>
+      <circle cx="11" cy="-10" r="8.5" fill="#fff" stroke="#1B1A18" stroke-width="2.5"/>
+      <circle cx="-9.4" cy="-9" r="3.8" fill="#1B1A18"/>
+      <circle cx="12.6" cy="-9" r="3.8" fill="#1B1A18"/>
+    </symbol>
+    <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9.2" fill="none" stroke="currentColor" stroke-width="2.4"/><path d="M12 12V6.8M12 12h4.4" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/></symbol>
+  </defs>
+</svg>
+<div class="frame"></div>
+<div class="panic-edge" id="panicEdge"><div class="panic-rail"></div><span class="panic-tag" id="panicTag"><i></i>Panic stop</span></div>
+<div class="ring" id="ring"></div>
+<div class="fx" id="under"></div>
+<svg class="waldo" id="waldo"></svg>
+<div class="fx" id="over"></div>
+<span class="verdict" id="verdict">changed ✓</span>
+<div class="speech" id="speech"></div>
+<div class="deck" id="deck">
+  <span class="sticker" id="sticker"></span>
+  <div class="trail" id="trail">
+    <div class="trail-head">
+      <span class="trail-prompt" id="trailPrompt"></span>
+      <span class="trail-meta" id="trailMeta"></span>
+    </div>
+    <div class="trail-list" id="trailList"></div>
+  </div>
+  <div class="card" id="card" role="dialog" aria-labelledby="cardTitle">
+    <div class="card-head"><svg><use href="#glove"/></svg><b id="cardKind"></b><span id="cardClock"></span></div>
+    <div class="card-title" id="cardTitle"></div>
+    <div id="cardBody" class="card-q" style="gap: 14px"></div>
+    <div class="card-change" id="cardChange"><input id="cardChangeInput" type="text" autocomplete="off" autocorrect="off" spellcheck="false" placeholder="What should change?"></div>
+    <div class="card-foot" id="cardFoot"></div>
+  </div>
+  <div class="answer" id="answer">
+    <div class="answer-head"><svg><use href="#glove"/></svg>Waldo<span id="answerVia"></span><button type="button" class="ans-act" id="ansSave" hidden>Save as workflow</button><button type="button" class="ans-act" id="ansExport" hidden>Transcript</button></div>
+    <div class="answer-steps" id="answerSteps"></div>
+    <div class="answer-text" id="answerText"></div>
+    <div class="report" id="report"></div>
+  </div>
+  <div class="library" id="library">
+    <div class="lib-top">
+      <div class="lib-tabs">
+        <button type="button" class="lib-tab" data-tab="workflows">Workflows<b id="libCountFlows"></b></button>
+        <button type="button" class="lib-tab" data-tab="history">History<b id="libCountHist"></b></button>
+      </div>
+      <button type="button" class="lib-btn go" id="libSave" hidden>Save what I typed</button>
+    </div>
+    <div class="lib-name" id="libName">
+      <input id="libNameInput" type="text" autocomplete="off" autocorrect="off" spellcheck="false" placeholder="Name this workflow">
+      <button type="button" class="lib-btn go" id="libNameOk">Save</button>
+      <button type="button" class="lib-btn" id="libNameCancel">Cancel</button>
+    </div>
+    <div class="lib-list" id="libList"></div>
+    <div class="lib-notice" id="libNotice"></div>
+  </div>
+  <div class="steer" id="steerBox">
+    <div class="steer-head">Steer Waldo<span>He is paused. Your note goes to the AI with its next step.</span></div>
+    <div class="steer-row">
+      <input id="steerInput" type="text" autocomplete="off" autocorrect="off" spellcheck="false" placeholder="Tell the AI what to do differently">
+      <span class="ask-go"><kbd>↵</kbd></span>
+    </div>
+    <div class="steer-foot">Return sends it and plays. Esc cancels.</div>
+  </div>
+  <div class="picker" id="modelPicker">
+    <div class="picker-top">
+      <div class="picker-providers" id="pickerProviders"></div>
+      <div class="picker-thinking" id="pickerThinking">
+        <span class="picker-think-label">Thinking</span>
+        <div class="picker-think-seg" id="pickerThinkSeg"></div>
+      </div>
+    </div>
+    <div class="picker-models" id="pickerModels"></div>
+    <div class="picker-hint" id="pickerHint"></div>
+    <div class="picker-spend" id="pickerSpend"></div>
+  </div>
+  <div class="bar" id="bar">
+    <svg class="bar-glove" id="barGlove"><use href="#glove"/></svg>
+    <div class="bar-ask" id="barAsk">
+      <input id="askInput" type="text" autocomplete="off" autocorrect="off" spellcheck="false" placeholder="What should Waldo do?">
+      <button type="button" class="ask-model" id="askModel" title="Switch provider, model, or thinking (cmd+m)">
+        <span class="ask-via" id="askVia"></span>
+        <span class="ask-think" id="askThink"></span>
+        <svg class="ask-caret" viewBox="0 0 10 6" aria-hidden="true"><path d="M1.2 1.2L5 4.8l3.8-3.6" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      </button>
+      <button type="button" class="ask-lib" id="askLib" title="History and workflows (cmd+y)"><svg><use href="#i-clock"/></svg><span>History</span><kbd>⌘Y</kbd></button>
+      <button type="button" class="bar-bypass" id="askBypass" title="Toggle bypass permissions mode (cmd+b)"><i class="bypass-dot"></i><span id="askBypassLabel">Bypass</span><kbd>⌘B</kbd></button>
+      <span class="ask-go"><kbd>↵</kbd></span>
+    </div>
+    <div class="bar-live" id="barLive">
+      <span class="bar-step" id="barStep"></span>
+      <span class="bar-text" id="barText"></span>
+      <span class="bar-bypass" id="barBypass"><i class="bypass-dot"></i><span id="barBypassLabel">Bypass</span></span>
+      <span class="bar-ctl" id="barCtl"><i class="ctl-icon"></i><span id="ctlLabel">Pause</span><kbd>esc</kbd></span>
+      <span class="bar-steer" id="barSteer"><i class="steer-icon"></i>Steer</span>
+      <span class="bar-stop" id="barStop"><i class="stop-icon"></i>Stop</span>
+      <span class="bar-clock"><svg><use href="#i-clock"/></svg><b id="clock">0:00</b></span>
+    </div>
+  </div>
+</div>
+<!-- waldo-motion: start. The shared Waldo, built from the website's src/lib/waldo by npm run motion. Do not edit by hand. -->
+<style id="waldo-motion-css">
+/* The shared Waldo's styles: his shadow, the effects he leaves (fx.ts), and
+   his thought cloud (think.ts). The site imports this file. npm run motion
+   writes it into the Mac overlay, the welcome window, and the Android overlay.
+   Colours fall back to the brand's own, so it works on any page.
+
+   .waldo-layer        a layer for effects: zero size, at the scene's top left
+   .waldo-ripple       the ring a press leaves
+   .waldo-burst        lines that fly out on impact
+   .waldo-panic-wave   the panic stop's shockwaves, and .waldo-panic-burst
+   .waldo-keycap       a key off a key press, floating away
+   .waldo-streaks      speed lines off a scroll
+   .waldo-flash        the camera's flash at the scene's edge
+   .waldo-viewfinder   corners on the area he shot
+   .waldo-thought      the thought cloud, with three dots */
+
+svg.waldo .hand { filter: drop-shadow(0 12px 12px rgba(60, 25, 10, .28)); }
+.waldo-layer { position: absolute; left: 0; top: 0; width: 0; height: 0; pointer-events: none; }
+
+.waldo-ripple {
+  position: absolute; width: 14px; height: 14px; margin: -7px 0 0 -7px; border-radius: 50%;
+  border: 3px solid var(--orange, #FF6A2B); pointer-events: none; animation: waldo-ripple .6s ease-out forwards;
+}
+@keyframes waldo-ripple { from { transform: scale(.4); opacity: 1; } to { transform: scale(4.6); opacity: 0; border-width: 1px; } }
+
+.waldo-burst, .waldo-panic-burst { position: absolute; width: 0; height: 0; pointer-events: none; }
+.waldo-burst i {
+  position: absolute; left: -2.5px; top: -7px; width: 5px; height: 14px; border-radius: 4px;
+  background: var(--orange, #FF6A2B); opacity: 0; animation: waldo-burst .55s cubic-bezier(.15, .9, .25, 1) forwards;
+}
+.waldo-burst i:nth-child(even) { height: 9px; top: -4.5px; background: var(--ink, #1B1A18); }
+@keyframes waldo-burst {
+  0% { opacity: 1; transform: rotate(var(--a)) translateY(-8px) scaleY(.3); }
+  55% { opacity: 1; }
+  100% { opacity: 0; transform: rotate(var(--a)) translateY(-34px) scaleY(1); }
+}
+
+.waldo-panic-wave {
+  position: absolute; width: 18px; height: 18px; margin: -9px 0 0 -9px; border-radius: 50%;
+  border: 4px solid #FF3B30; box-shadow: 0 0 18px rgba(255, 59, 48, .7);
+  pointer-events: none; animation: waldo-panic-wave .66s cubic-bezier(.15, .88, .28, 1) forwards;
+}
+.waldo-panic-wave.w2 { animation-delay: .07s; border-color: var(--butter, #FFE9A6); }
+@keyframes waldo-panic-wave { from { transform: scale(.35); opacity: 1; } to { transform: scale(6.8); opacity: 0; border-width: 1px; } }
+.waldo-panic-burst i {
+  position: absolute; left: -3px; top: -9px; width: 6px; height: 18px; border-radius: 4px;
+  background: #FF3B30; opacity: 0; animation: waldo-panic-burst .6s cubic-bezier(.12, .92, .22, 1) forwards;
+}
+.waldo-panic-burst i:nth-child(3n+2) { height: 13px; top: -6.5px; background: var(--butter, #FFE9A6); }
+.waldo-panic-burst i:nth-child(3n) { height: 11px; top: -5.5px; background: var(--ink, #1B1A18); }
+@keyframes waldo-panic-burst {
+  0% { opacity: 1; transform: rotate(var(--a)) translateY(-10px) scaleY(.35); }
+  52% { opacity: 1; }
+  100% { opacity: 0; transform: rotate(var(--a)) translateY(-48px) scaleY(1); }
+}
+
+.waldo-keycap {
+  position: absolute; min-width: 26px; padding: 3px 8px 4px; border-radius: 8px; box-sizing: border-box;
+  background: #fff; border: 2px solid var(--ink, #1B1A18); border-bottom-width: 4px;
+  font: 750 13px/1.15 var(--round, ui-rounded, "SF Pro Rounded", system-ui, sans-serif); color: var(--ink, #1B1A18);
+  text-align: center; white-space: nowrap; pointer-events: none;
+  opacity: 0; transform: translate(-50%, -100%) scale(.4);
+  animation: waldo-keycap .85s cubic-bezier(.2, 1.5, .35, 1) forwards;
+}
+@keyframes waldo-keycap {
+  0% { opacity: 0; transform: translate(-50%, -100%) scale(.4); }
+  18% { opacity: 1; transform: translate(-50%, calc(-100% - 12px)) scale(1); }
+  70% { opacity: 1; transform: translate(-50%, calc(-100% - 22px)) scale(1) rotate(-3deg); }
+  100% { opacity: 0; transform: translate(-50%, calc(-100% - 34px)) scale(.9) rotate(-5deg); }
+}
+
+.waldo-streaks { position: absolute; width: 0; height: 0; pointer-events: none; }
+.waldo-streaks i {
+  position: absolute; top: -12px; width: 4px; height: 24px; border-radius: 3px;
+  background: var(--ink, #1B1A18); opacity: 0; animation: waldo-streak .46s ease-out forwards;
+}
+.waldo-streaks i:nth-child(1) { left: -34px; }
+.waldo-streaks i:nth-child(2) { left: -24px; top: -20px; animation-delay: .06s; }
+.waldo-streaks i:nth-child(3) { left: 30px; animation-delay: .12s; }
+@keyframes waldo-streak {
+  0% { opacity: 0; transform: translateY(calc(var(--dir) * -10px)) scaleY(.4); }
+  30% { opacity: .38; }
+  100% { opacity: 0; transform: translateY(calc(var(--dir) * 26px)) scaleY(1); }
+}
+
+.waldo-flash {
+  position: absolute; inset: 0; z-index: 11; border-radius: 12px; pointer-events: none; opacity: 0;
+  box-shadow: inset 0 0 0 5px rgba(255, 255, 255, .97), inset 0 0 90px 24px rgba(255, 255, 255, .6);
+  animation: waldo-flash .5s ease-out forwards;
+}
+@keyframes waldo-flash { 0% { opacity: 0; } 12% { opacity: 1; } 100% { opacity: 0; } }
+
+.waldo-viewfinder { position: absolute; pointer-events: none; animation: waldo-finder .9s ease-out forwards; }
+.waldo-viewfinder i { position: absolute; width: 18px; height: 18px; border: 0 solid var(--orange, #FF6A2B); }
+.waldo-viewfinder i:nth-child(1) { left: -4px; top: -4px; border-width: 3.5px 0 0 3.5px; border-top-left-radius: 6px; }
+.waldo-viewfinder i:nth-child(2) { right: -4px; top: -4px; border-width: 3.5px 3.5px 0 0; border-top-right-radius: 6px; }
+.waldo-viewfinder i:nth-child(3) { left: -4px; bottom: -4px; border-width: 0 0 3.5px 3.5px; border-bottom-left-radius: 6px; }
+.waldo-viewfinder i:nth-child(4) { right: -4px; bottom: -4px; border-width: 0 3.5px 3.5px 0; border-bottom-right-radius: 6px; }
+@keyframes waldo-finder {
+  0% { opacity: 0; transform: scale(1.18); }
+  16% { opacity: 1; transform: scale(1); }
+  70% { opacity: 1; transform: scale(1); }
+  100% { opacity: 0; transform: scale(1); }
+}
+
+/* the thought cloud: two puffs that lead up to it, then the cloud */
+.waldo-thought { position: absolute; left: 0; top: 0; width: 0; height: 0; pointer-events: none; }
+.waldo-thought svg { position: absolute; overflow: visible; }
+.waldo-thought .cloud { transform-origin: 92% 96%; }
+.waldo-thought .puff { transform-origin: 50% 50%; }
+.waldo-thought .cloud, .waldo-thought .puff {
+  opacity: 0; transform: scale(.2);
+  transition: opacity .14s ease, transform .5s var(--spring, cubic-bezier(.2, 1.5, .35, 1));
+}
+.waldo-thought.on .cloud, .waldo-thought.on .puff { opacity: 1; transform: scale(1); }
+.waldo-thought.on .p2 { transition-delay: .06s; }
+.waldo-thought.on .cloud { transition-delay: .13s; }
+
+/* Reduce motion: he still shows what he does, without the moves */
+@media (prefers-reduced-motion: reduce) {
+  .waldo-ripple, .waldo-burst, .waldo-panic-wave, .waldo-panic-burst, .waldo-keycap, .waldo-streaks, .waldo-flash, .waldo-viewfinder { display: none; }
+  .waldo-thought .cloud, .waldo-thought .puff { transition-duration: 0s; }
+}
+</style>
+<script id="waldo-motion">
+"use strict";
+var WaldoMotion = (() => {
+  var __defProp = Object.defineProperty;
+  var __getOwnPropDesc = Object.getOwnPropertyDescriptor;
+  var __getOwnPropNames = Object.getOwnPropertyNames;
+  var __hasOwnProp = Object.prototype.hasOwnProperty;
+  var __export = (target, all) => {
+    for (var name in all)
+      __defProp(target, name, { get: all[name], enumerable: true });
+  };
+  var __copyProps = (to, from, except, desc) => {
+    if (from && typeof from === "object" || typeof from === "function") {
+      for (let key of __getOwnPropNames(from))
+        if (!__hasOwnProp.call(to, key) && key !== except)
+          __defProp(to, key, { get: () => from[key], enumerable: !(desc = __getOwnPropDesc(from, key)) || desc.enumerable });
+    }
+    return to;
+  };
+  var __toCommonJS = (mod) => __copyProps(__defProp({}, "__esModule", { value: true }), mod);
+
+  // src/lib/waldo/index.ts
+  var index_exports = {};
+  __export(index_exports, {
+    Actor: () => Actor,
+    BUTTER: () => BUTTER,
+    CAMERA_AT: () => CAMERA_AT,
+    Clock: () => Clock,
+    Director: () => Director,
+    Fx: () => Fx,
+    GLOVE_BOX: () => GLOVE_BOX,
+    INK: () => INK,
+    Mind: () => Mind,
+    Moves: () => Moves,
+    ORANGE: () => ORANGE,
+    POSES: () => POSES,
+    Puppet: () => Puppet,
+    RIB: () => RIB,
+    STOP: () => STOP,
+    VERSION: () => VERSION,
+    Waldo: () => Waldo,
+    backOut: () => backOut,
+    bump: () => bump,
+    clamp: () => clamp,
+    copyPose: () => copyPose,
+    easeOut: () => easeOut,
+    el: () => el,
+    fingertip: () => fingertip,
+    freeTween: () => freeTween,
+    keyLabel: () => keyLabel,
+    keysOf: () => keysOf,
+    lerp: () => lerp,
+    linear: () => linear,
+    makeCamera: () => makeCamera,
+    makeGlove: () => makeGlove,
+    mixPose: () => mixPose,
+    quiet: () => quiet,
+    smooth: () => smooth,
+    spring: () => spring,
+    swing: () => swing,
+    tapPose: () => tapPose
+  });
+
+  // src/lib/waldo/math.ts
+  var lerp = (a, b, k) => a + (b - a) * k;
+  var clamp = (v, a = 0, b = 1) => Math.max(a, Math.min(b, v));
+  var linear = (k) => k;
+  var easeOut = (k) => 1 - Math.pow(1 - k, 3);
+  var smooth = (k) => k * k * (3 - 2 * k);
+  var swing = (k) => {
+    const c = 1.25 * 1.525;
+    return k < 0.5 ? Math.pow(2 * k, 2) * ((c + 1) * 2 * k - c) / 2 : (Math.pow(2 * k - 2, 2) * ((c + 1) * (k * 2 - 2) + c) + 2) / 2;
+  };
+  var backOut = (k) => {
+    const c = 1.6;
+    return 1 + (c + 1) * Math.pow(k - 1, 3) + c * Math.pow(k - 1, 2);
+  };
+  function bez(a, b, c, d, u) {
+    const v = 1 - u;
+    return v * v * v * a + 3 * v * v * u * b + 3 * v * u * u * c + u * u * u * d;
+  }
+  function bezD(a, b, c, d, u) {
+    const v = 1 - u;
+    return 3 * v * v * (b - a) + 6 * v * u * (c - b) + 3 * u * u * (d - c);
+  }
+  function spring(x, v, target, k, c, dt) {
+    v += ((target - x) * k - v * c) * dt;
+    return [x + v * dt, v];
+  }
+  var bump = (k) => k <= 0 || k >= 1 ? 0 : Math.sin(k * Math.PI);
+
+  // src/lib/waldo/svg.ts
+  var NS = "http://www.w3.org/2000/svg";
+  function el(tag, attrs, parent) {
+    const e = document.createElementNS(NS, tag);
+    for (const k in attrs) e.setAttribute(k, String(attrs[k]));
+    parent.appendChild(e);
+    return e;
+  }
+
+  // src/lib/waldo/glove.ts
+  var INK = "#1B1A18";
+  var ORANGE = "#FF6A2B";
+  var RIB = "#D94E16";
+  var BUTTER = "#FFE9A6";
+  var DIGITS = {
+    // drawn back to front
+    pinky: { base: [20, -14], seg: [15, 12, 10], w: 15 },
+    ring: { base: [18, -22], seg: [18, 14, 11], w: 18 },
+    middle: { base: [0, -22], seg: [21, 16, 14], w: 18 },
+    index: { base: [-18, -22], seg: [19, 14, 12], w: 18 },
+    thumb: { base: [-24, 0], seg: [16, 13, 11], w: 17 }
+  };
+  var ORDER = Object.keys(DIGITS);
+  var TAPPERS = ["ring", "middle", "index"];
+  var OK_INDEX = [-48.3, -60.1, -46.3, 0, 0.45, 1];
+  var OK_THUMB = [-107.6, 52.1, 42.6, 0, 0.45, 1];
+  var POSES = {
+    open: { index: [-7, 2, 2, 0.04, 0, 1], middle: [0, 2, 2, 0.02, 0, 1], ring: [7, 2, 2, 0.06, 0, 1], pinky: [16, 0, 0, 1, 0, 1], thumb: [-58, 8, 8, 0, 0, 1], ok: 0 },
+    point: { index: [-3, 1, 1, 0, 0, 1], middle: [2, 12, 12, 1, 0, 1], ring: [6, 12, 12, 1, 0, 1], pinky: [16, 0, 0, 1, 0, 1], thumb: [-26, 28, 22, 0.2, 0, 1], ok: 0 },
+    palm: { index: [-11, 0, 0, 0, 0, 1], middle: [-1, 0, 0, 0, 0, 1], ring: [10, 0, 0, 0, 0, 1], pinky: [20, 0, 0, 1, 0, 1], thumb: [-70, 6, 4, 0, 0, 1], ok: 0 },
+    fist: { index: [-4, 12, 12, 1, 0, 1], middle: [0, 12, 12, 1, 0, 1], ring: [6, 12, 12, 1, 0, 1], pinky: [16, 0, 0, 1, 0, 1], thumb: [-22, 36, 28, 0.15, 0, 1], ok: 0 },
+    ok: { index: OK_INDEX, middle: [7, 3, 3, 0, 0, 1], ring: [18, 4, 4, 0, 0, 1], pinky: [33, 5, 5, 0, 0, 1], thumb: OK_THUMB, ok: 1 },
+    /** Loose and easy: fingers softly bent. He thinks, drums, and types from here. */
+    relaxed: { index: [-6, 6, 6, 0.05, 0, 1], middle: [0, 6, 6, 0.03, 0, 1], ring: [7, 6, 6, 0.06, 0, 1], pinky: [16, 0, 0, 1, 0, 1], thumb: [-56, 10, 10, 0, 0, 1], ok: 0 },
+    /** Holding the camera: fingers curled behind it, the index up its side and over onto the shutter. */
+    camera: { index: [-4, 6, 70, 0, 0.15, 1], middle: [2, 14, 14, 1, 0, 1], ring: [6, 14, 14, 1, 0, 1], pinky: [16, 0, 0, 1, 0, 1], thumb: [-30, 16, 14, 0.1, 0, 1], ok: 0 }
+  };
+  function mixPose(A, B, k) {
+    const out = { ok: lerp(A.ok, B.ok, k) };
+    for (const n of ORDER) out[n] = A[n].map((v, i) => lerp(v, B[n][i], k));
+    return out;
+  }
+  var copyPose = (P) => mixPose(P, P, 0);
+  function tapPose(base, taps) {
+    const P = copyPose(base);
+    TAPPERS.forEach((n, i) => {
+      const tap = taps[i] || 0;
+      P[n][1] += 10 * tap;
+      P[n][2] += 16 * tap;
+      P[n][3] = Math.min(1, P[n][3] + 0.55 * tap);
+    });
+    return P;
+  }
+  function joints(D, p, extra = [0, 0, 0]) {
+    const s = (1 - 0.8 * p[3]) * (1 + p[4]);
+    const pts = [[D.base[0], D.base[1]]];
+    let th = 0;
+    for (let j = 0; j < 3; j++) {
+      th += p[j] + extra[j];
+      const r = th * Math.PI / 180, L = D.seg[j] * s, q = pts[j];
+      pts.push([q[0] + Math.sin(r) * L, q[1] - Math.cos(r) * L]);
+    }
+    return { pts, th };
+  }
+  function tube(pts, n = 14) {
+    const P = [
+      [2 * pts[0][0] - pts[1][0], 2 * pts[0][1] - pts[1][1]],
+      ...pts,
+      [2 * pts[3][0] - pts[2][0], 2 * pts[3][1] - pts[2][1]]
+    ];
+    const g = (1 + 0.28) / 2 / 3;
+    let d = `M${pts[0][0].toFixed(2)} ${pts[0][1].toFixed(2)}`;
+    for (let i = 1; i < P.length - 2; i++) {
+      const p0 = P[i - 1], p1 = P[i], p2 = P[i + 1], p3 = P[i + 2];
+      const c1 = [p1[0] + (p2[0] - p0[0]) * g, p1[1] + (p2[1] - p0[1]) * g];
+      const c2 = [p2[0] - (p3[0] - p1[0]) * g, p2[1] - (p3[1] - p1[1]) * g];
+      for (let k = 1; k <= n; k++) {
+        const t = k / n, v = 1 - t;
+        const x = v * v * v * p1[0] + 3 * v * v * t * c1[0] + 3 * v * t * t * c2[0] + t * t * t * p2[0];
+        const y = v * v * v * p1[1] + 3 * v * v * t * c1[1] + 3 * v * t * t * c2[1] + t * t * t * p2[1];
+        d += `L${x.toFixed(2)} ${y.toFixed(2)}`;
+      }
+    }
+    return d;
+  }
+  function fingertip(pose, name = "index") {
+    const D = DIGITS[name], { pts, th } = joints(D, pose[name]), r = th * Math.PI / 180;
+    const q = pts[3], out = D.w / 2 - 3;
+    return { x: q[0] + Math.sin(r) * out, y: q[1] - Math.cos(r) * out };
+  }
+  var OK_HOLE = { cx: -41.4, cy: -16.5, r: 13, rim: 14.75 };
+  var gloveCount = 0;
+  function makeGlove(parent) {
+    const id = `okhole${++gloveCount}`;
+    const mask = el("mask", { id, maskUnits: "userSpaceOnUse", x: -200, y: -200, width: 400, height: 400 }, el("defs", {}, parent));
+    el("rect", { x: -200, y: -200, width: 400, height: 400, fill: "#fff" }, mask);
+    const hole = el("circle", { cx: OK_HOLE.cx, cy: OK_HOLE.cy, r: 0, fill: "#000" }, mask);
+    const o = el("g", { fill: "none", stroke: INK, "stroke-linecap": "round", "stroke-linejoin": "round", mask: `url(#${id})` }, parent);
+    const f = el("g", { fill: "none", stroke: "#fff", "stroke-linecap": "round", "stroke-linejoin": "round", mask: `url(#${id})` }, parent);
+    const tubes = {};
+    for (const n of ORDER) tubes[n] = [el("path", { "stroke-width": DIGITS[n].w + 7 }, o), el("path", { "stroke-width": DIGITS[n].w }, f)];
+    el("rect", { x: -30, y: -36, width: 60, height: 52, rx: 22, fill: INK, "stroke-width": 7 }, o);
+    el("rect", { x: -34, y: 10, width: 68, height: 22, rx: 10, fill: INK, "stroke-width": 7 }, o);
+    el("rect", { x: -30, y: -36, width: 60, height: 52, rx: 22, fill: "#fff", stroke: "none" }, f);
+    const rim = el("circle", { cx: OK_HOLE.cx, cy: OK_HOLE.cy, r: OK_HOLE.rim, fill: "none", stroke: INK, "stroke-width": 3.5, opacity: 0 }, parent);
+    el("rect", { x: -34, y: 10, width: 68, height: 22, rx: 10, fill: ORANGE }, parent);
+    el("path", { d: "M-25 21H25", stroke: "#fff", "stroke-opacity": 0.5, "stroke-width": 3, "stroke-linecap": "round" }, parent);
+    const seam = el("path", { stroke: INK, "stroke-width": 2.6, "stroke-linecap": "round", fill: "none" }, parent);
+    const eyes = el("g", {}, parent);
+    el("circle", { cx: -11, cy: -10, r: 8.5, fill: "#fff", stroke: INK, "stroke-width": 2.5 }, eyes);
+    el("circle", { cx: 11, cy: -10, r: 8.5, fill: "#fff", stroke: INK, "stroke-width": 2.5 }, eyes);
+    const pupils = [el("circle", { r: 3.8, fill: INK }, eyes), el("circle", { r: 3.8, fill: INK }, eyes)];
+    const happy = el("path", { d: "M-17 -9q6 -6 12 0M5 -9q6 -6 12 0", fill: "none", stroke: INK, "stroke-width": 3, "stroke-linecap": "round" }, parent);
+    let spiralD = "";
+    for (let i = 0; i <= 44; i++) {
+      const a = i / 44 * Math.PI * 3.8, r = 0.5 + 6.3 * i / 44;
+      spiralD += `${i ? "L" : "M"}${(Math.cos(a) * r).toFixed(2)} ${(Math.sin(a) * r).toFixed(2)}`;
+    }
+    const dizzy = el("g", { opacity: 0 }, parent);
+    const spirals = [-11, 11].map((cx) => {
+      const g = el("g", {}, dizzy);
+      el("circle", { r: 8.5, fill: "#fff", stroke: INK, "stroke-width": 2.5 }, g);
+      el("path", { d: spiralD, fill: "none", stroke: INK, "stroke-width": 1.7, "stroke-linecap": "round" }, g);
+      return { g, cx };
+    });
+    const crossed = el("g", { opacity: 0 }, parent);
+    const crosses = [-11, 11].map((cx) => ({ cx, g: el("path", { d: "M-4.2 -4.2L4.2 4.2M4.2 -4.2L-4.2 4.2", stroke: INK, "stroke-width": 3, "stroke-linecap": "round", fill: "none" }, crossed) }));
+    return function draw(pose, { look = [0, 0], blink = 1, drag = 0, t = 0, mood = "", faceRot = 0 } = {}) {
+      const still2 = 1 - pose.ok;
+      const paths = {};
+      ORDER.forEach((n, i) => {
+        const p = pose[n];
+        const sway = Math.sin(t * 1.5 + i * 1.7) * 0.9 * still2;
+        const lag = (n === "thumb" ? 0.4 : 1) * drag * (n === "index" || n === "thumb" ? still2 : 1);
+        const d = tube(joints(DIGITS[n], p, [sway + lag * 0.35, lag * 0.6, lag * 0.9]).pts);
+        for (const e of tubes[n]) {
+          e.setAttribute("d", d);
+          e.setAttribute("opacity", p[5].toFixed(3));
+        }
+        paths[n] = d;
+      });
+      const { pts, th } = joints(DIGITS.index, pose.index), r = th * Math.PI / 180, q = pts[3], h = DIGITS.index.w / 2;
+      seam.setAttribute("d", `M${(q[0] - Math.cos(r) * h).toFixed(2)} ${(q[1] - Math.sin(r) * h).toFixed(2)}L${(q[0] + Math.cos(r) * h).toFixed(2)} ${(q[1] + Math.sin(r) * h).toFixed(2)}`);
+      seam.setAttribute("opacity", clamp((pose.ok - 0.7) / 0.3).toFixed(3));
+      const closed = clamp((pose.ok - 0.82) / 0.18);
+      hole.setAttribute("r", (OK_HOLE.r * closed).toFixed(2));
+      rim.setAttribute("opacity", closed.toFixed(3));
+      rim.setAttribute("r", (OK_HOLE.rim * (0.6 + 0.4 * closed)).toFixed(2));
+      const half = clamp(Math.abs(pose.ok - 0.5) * 2);
+      eyes.setAttribute("opacity", String(pose.ok < 0.5 ? 1 : 0));
+      happy.setAttribute("opacity", String(pose.ok < 0.5 ? 0 : 1));
+      happy.setAttribute("transform", `translate(0 -12) scale(1 ${half.toFixed(3)}) translate(0 12)`);
+      pupils[0].setAttribute("cx", (-11 + look[0]).toFixed(2));
+      pupils[1].setAttribute("cx", (11 + look[0]).toFixed(2));
+      for (const p of pupils) p.setAttribute("cy", (-10 + look[1]).toFixed(2));
+      eyes.setAttribute("transform", `translate(0 -10) scale(1 ${(blink * (pose.ok < 0.5 ? half : 1)).toFixed(3)}) translate(0 10)`);
+      dizzy.setAttribute("opacity", String(mood === "dizzy" ? 1 : 0));
+      crossed.setAttribute("opacity", String(mood === "out" ? 1 : 0));
+      if (mood === "out") crosses.forEach(({ cx, g }) => g.setAttribute("transform", `translate(${cx} -10) rotate(${faceRot.toFixed(1)})`));
+      if (mood) {
+        eyes.setAttribute("opacity", "0");
+        happy.setAttribute("opacity", "0");
+      }
+      if (mood === "dizzy") spirals.forEach(({ g, cx }, i) => g.setAttribute("transform", `translate(${cx} -10) rotate(${(t * 400 * (i ? -1 : 1) % 360).toFixed(1)})`));
+      return paths;
+    };
+  }
+
+  // src/lib/waldo/camera.ts
+  var CAMERA_AT = { x: 8, y: -41 };
+  var cameraCount = 0;
+  function sparkle(r) {
+    let d = "";
+    for (let i = 0; i < 8; i++) {
+      const a = i * Math.PI / 4 - Math.PI / 2, k = i % 2 ? r * 0.3 : r;
+      d += `${i ? "L" : "M"}${(Math.cos(a) * k).toFixed(2)} ${(Math.sin(a) * k).toFixed(2)}`;
+    }
+    return d + "Z";
+  }
+  function makeCamera(parent) {
+    const id = `waldolens${++cameraCount}`;
+    const g = el("g", { opacity: 0 }, parent);
+    const button = el("rect", { x: -19, y: -20.5, width: 11, height: 8, rx: 2.5, fill: ORANGE, stroke: INK, "stroke-width": 2.6 }, g);
+    el("rect", { x: 0, y: -21, width: 15, height: 9, rx: 3, fill: BUTTER, stroke: INK, "stroke-width": 3 }, g);
+    el("rect", { x: -27, y: -15, width: 54, height: 31, rx: 7, fill: BUTTER, stroke: INK, "stroke-width": 3.5 }, g);
+    el("path", { d: "M-25.2 8.5H-9M18 8.5H25.2", stroke: ORANGE, "stroke-width": 4.5, fill: "none" }, g);
+    const win = el("rect", { x: 15, y: -11, width: 9, height: 6.5, rx: 2, fill: "#fff", stroke: INK, "stroke-width": 2.2 }, g);
+    const clip = el("clipPath", { id }, el("defs", {}, g));
+    el("circle", { cx: 4, cy: 2, r: 8 }, clip);
+    el("circle", { cx: 4, cy: 2, r: 12, fill: "#fff", stroke: INK, "stroke-width": 3.5 }, g);
+    el("circle", { cx: 4, cy: 2, r: 8, fill: INK }, g);
+    el("circle", { cx: 4, cy: 2, r: 4.3, fill: "#3A3733" }, g);
+    el("circle", { cx: 1.2, cy: -1, r: 2.1, fill: "#fff", opacity: 0.9 }, g);
+    const glint = el("rect", { x: -2, y: -12, width: 4, height: 26, fill: "#fff", opacity: 0 }, el("g", { "clip-path": `url(#${id})` }, g));
+    const fx = el("g", { transform: "translate(19.5 -7.8)" }, g);
+    const bloom = el("circle", { r: 0, fill: "#fff", opacity: 0 }, fx);
+    const rays2 = Array.from({ length: 8 }, (_, i) => {
+      const a = (i * 45 - 67.5) * Math.PI / 180;
+      const ink = el("path", { stroke: INK, "stroke-width": 6, "stroke-linecap": "round", fill: "none", opacity: 0 }, fx);
+      const lit = el("path", { stroke: i % 2 ? "#fff" : BUTTER, "stroke-width": 3, "stroke-linecap": "round", fill: "none", opacity: 0 }, fx);
+      return { a, long: i % 2 ? 0.65 : 1, ink, lit };
+    });
+    const star = el("path", { fill: "#fff", stroke: INK, "stroke-width": 2.6, "stroke-linejoin": "round", opacity: 0 }, fx);
+    return function draw(s) {
+      const show = Math.max(0, s.show);
+      g.setAttribute("opacity", show > 0.01 ? "1" : "0");
+      if (show <= 0.01) return;
+      const drop = (1 - Math.min(1, show)) * 14;
+      g.setAttribute("transform", `translate(${CAMERA_AT.x} ${(CAMERA_AT.y + drop).toFixed(2)}) scale(${show.toFixed(4)})`);
+      button.setAttribute("transform", `translate(0 ${(clamp(s.press) * 3.4).toFixed(2)})`);
+      const f = clamp(s.flash), out = 1 - f;
+      win.setAttribute("fill", f > 0.04 ? "#FFF8D6" : "#fff");
+      bloom.setAttribute("r", (8 + 26 * out).toFixed(2));
+      bloom.setAttribute("opacity", (f * 0.7).toFixed(3));
+      for (const r of rays2) {
+        const r0 = 13 + 11 * out, r1 = r0 + (6 + 11 * f) * r.long;
+        const d = `M${(Math.cos(r.a) * r0).toFixed(2)} ${(Math.sin(r.a) * r0).toFixed(2)}L${(Math.cos(r.a) * r1).toFixed(2)} ${(Math.sin(r.a) * r1).toFixed(2)}`;
+        for (const p of [r.ink, r.lit]) {
+          p.setAttribute("d", d);
+          p.setAttribute("opacity", f.toFixed(3));
+        }
+      }
+      star.setAttribute("d", sparkle(5 + 15 * f));
+      star.setAttribute("transform", `rotate(${(12 + 30 * out).toFixed(1)})`);
+      star.setAttribute("opacity", clamp(f * 1.6).toFixed(3));
+      const k = clamp(s.glint);
+      glint.setAttribute("opacity", k > 0 && k < 1 ? ".9" : "0");
+      glint.setAttribute("transform", `translate(${(4 - 13 + 26 * k).toFixed(2)} 2) rotate(32)`);
+    };
+  }
+  var frontCount = 0;
+  function makeHeldCamera(parent) {
+    const drawCamera = makeCamera(parent);
+    const clipId = `waldofront${++frontCount}`;
+    el("rect", { x: -200, y: -200, width: 400, height: 175 }, el("clipPath", { id: clipId }, el("defs", {}, parent)));
+    const front = el("g", { fill: "none", "stroke-linecap": "round", "stroke-linejoin": "round", opacity: 0, "clip-path": `url(#${clipId})` }, parent);
+    const finger = [el("path", { stroke: INK, "stroke-width": DIGITS.index.w + 7 }, front), el("path", { stroke: "#fff", "stroke-width": DIGITS.index.w }, front)];
+    return function draw(s, index) {
+      drawCamera(s);
+      const holding = clamp(s.show) > 0.01;
+      front.setAttribute("opacity", holding ? "1" : "0");
+      if (holding) for (const p of finger) p.setAttribute("d", index);
+    };
+  }
+  function holdCamera(pose, s) {
+    const hold = clamp(s.show);
+    if (hold <= 0) return pose;
+    const held = mixPose(pose, POSES.camera, hold);
+    held.index[2] += 14 * clamp(s.press);
+    return held;
+  }
+
+  // src/lib/waldo/actor.ts
+  var GLOVE_BOX = "-72 -92 116 130";
+  var still = (pose) => ({ x: 0, y: 0, rot: 0, sx: 1, sy: 1, pose, blink: 1, look: [0, 0], mood: "" });
+  var LENGTH = { wave: 1.2, look: 3.2, poke: 2.4, panic: 4.2, peek: 1.2, snap: 2.8 };
+  var blinkAt = (t, a) => t > a && t < a + 0.2 ? 0.1 + 0.9 * Math.abs((t - a - 0.1) / 0.1) : 1;
+  var ROUTINES = {
+    wave(u) {
+      const f = still(POSES.palm);
+      const deg = u < 0.25 ? -14 * smooth(u / 0.25) : u < 0.75 ? lerp(-14, 12, smooth((u - 0.25) / 0.5)) : 12 * (1 - smooth((u - 0.75) / 0.25));
+      f.rot = deg;
+      f.look = [-1, -1.5];
+      f.blink = blinkAt(u, 0.82);
+      return f;
+    },
+    look(u) {
+      const f = still(POSES.relaxed);
+      const side = Math.sin(u * Math.PI * 2);
+      f.rot = -9 * side;
+      f.look = [-3.2 * side, -1.4];
+      f.blink = blinkAt(u, 0.47);
+      const hmm = bump(clamp((u - 0.62) / 0.3));
+      if (hmm > 0) f.pose = mixPose(POSES.relaxed, POSES.point, hmm);
+      return f;
+    },
+    poke(u) {
+      const f = still(POSES.point);
+      f.look = [-2, 2.5];
+      if (u > 0.3 && u <= 0.4) {
+        const k = smooth((u - 0.3) / 0.1);
+        f.rot = -8 * k;
+        f.x = 3 * k;
+        f.y = 7 * k;
+        f.sx = 1 + 0.04 * k;
+        f.sy = 1 - 0.06 * k;
+      } else if (u > 0.4 && u <= 0.47) {
+        const k = (u - 0.4) / 0.07, e = k * k;
+        f.rot = lerp(-8, 4, e);
+        f.x = lerp(3, -3, e);
+        f.y = lerp(7, -9, e);
+        f.sx = lerp(1.04, 0.92, e);
+        f.sy = lerp(0.94, 1.12, e);
+      } else if (u > 0.47 && u < 0.75) {
+        const k = (u - 0.47) / 0.28, d = Math.exp(-5 * k) * Math.cos(k * 16);
+        f.rot = 4 * d;
+        f.x = -3 * d;
+        f.y = -9 * d;
+        f.sx = 1 + 0.1 * d;
+        f.sy = 1 - 0.12 * d;
+        f.blink = k < 0.25 ? 0.15 + 3.4 * k : 1;
+      }
+      return f;
+    },
+    panic(u) {
+      if (u < 0.52) {
+        const f2 = still(POSES.point);
+        const tap = Math.max(0, Math.sin(u * 40)) * 0.5;
+        f2.y = -tap * 2;
+        f2.look = [-2.2, -1];
+        f2.blink = blinkAt(u, 0.3);
+        return f2;
+      }
+      const f = still(POSES.palm);
+      f.mood = "out";
+      if (u < 0.6) {
+        const k = (u - 0.52) / 0.08, j = Math.sin(k * Math.PI);
+        f.x = 42 * smooth(k);
+        f.y = 98 * smooth(k) - 30 * j;
+        f.rot = 40 * smooth(k);
+        f.sx = 1 + 0.18 * j;
+        f.sy = 1 - 0.14 * j;
+      } else if (u < 0.92) {
+        const k = (u - 0.6) / 0.32;
+        f.x = 42 + Math.sin(k * 60) * 1.4 * (1 - k);
+        f.y = 98;
+        f.rot = 40 + Math.sin(k * 50) * 3 * (1 - k);
+        f.sx = f.sy = 0.95;
+      } else {
+        const k = smooth((u - 0.92) / 0.08);
+        f.x = 42 * (1 - k);
+        f.y = 98 * (1 - k);
+        f.rot = 40 * (1 - k);
+        f.sx = f.sy = lerp(0.95, 1, k);
+        f.mood = k > 0.5 ? "" : "out";
+        f.pose = mixPose(POSES.palm, POSES.point, k);
+      }
+      return f;
+    },
+    peek(u) {
+      const f = still(POSES.open);
+      f.blink = blinkAt(u, 0.7);
+      f.rot = Math.sin(u * Math.PI * 2) * 2;
+      return f;
+    },
+    snap(u) {
+      const f = still(POSES.camera);
+      const cam = { show: 1, press: 0, flash: 0, glint: 0 };
+      f.rot = Math.sin(u * Math.PI * 2) * 2.5;
+      f.look = [0.8, -1.4];
+      f.blink = blinkAt(u, 0.86);
+      if (u > 0.36 && u <= 0.4) {
+        const k = smooth((u - 0.36) / 0.04);
+        cam.press = k;
+        f.sx = 1 + 0.03 * k;
+        f.sy = 1 - 0.05 * k;
+      } else if (u > 0.4 && u < 0.56) {
+        const k = (u - 0.4) / 0.16, w = (1 - k) * Math.cos(k * 14);
+        cam.flash = 1 - easeOut(k);
+        cam.press = clamp(1 - k * 3);
+        cam.glint = clamp((u - 0.4) / 0.12);
+        f.sx = 1 + 0.03 * w;
+        f.sy = 1 - 0.05 * w;
+        f.blink = Math.min(1, 0.1 + k * 3);
+      }
+      f.cam = cam;
+      return f;
+    }
+  };
+  var Actor = class {
+    #svg;
+    #draw;
+    #g;
+    /** His camera, made only for a routine that holds it. */
+    #camera;
+    #o;
+    #raf = 0;
+    #t0 = 0;
+    #once = -1;
+    #look = null;
+    #last = 0;
+    #rot = 0;
+    #drag = 0;
+    #dragV = 0;
+    #pose;
+    #nextBlink = 0;
+    constructor(svg, o) {
+      this.#o = o;
+      this.#svg = svg;
+      svg.setAttribute("viewBox", GLOVE_BOX);
+      svg.style.overflow = "visible";
+      this.#g = el("g", {}, svg);
+      this.#draw = makeGlove(this.#g);
+      this.#camera = ROUTINES[o.routine](0, 0).cam ? makeHeldCamera(this.#g) : null;
+      this.#pose = copyPose(ROUTINES[o.routine](0, 0).pose);
+      this.restart();
+    }
+    /** Starts the routine over, as when a hidden part of the page shows him again. */
+    restart() {
+      const o = this.#o;
+      this.#t0 = performance.now() + (o.delay ?? 0) * 1e3 - (o.phase ?? 0) * 1e3;
+      this.#once = -1;
+      this.#frame(performance.now());
+      if (o.sleep) this.play();
+    }
+    /** Runs his frames. The host calls it while he is on screen. */
+    play() {
+      if (this.#raf || this.#o.calm) return;
+      const loop = (now) => {
+        if (this.#frame(now) && this.#o.sleep) {
+          this.#raf = 0;
+          return;
+        }
+        this.#raf = requestAnimationFrame(loop);
+      };
+      this.#raf = requestAnimationFrame(loop);
+    }
+    /** Stops his frames. He holds still where he is. */
+    pause() {
+      cancelAnimationFrame(this.#raf);
+      this.#raf = 0;
+    }
+    /** Plays the routine once more, now: the bar glove's wave as the box opens. */
+    once() {
+      this.#once = performance.now();
+      this.play();
+    }
+    /** Points his eyes at a spot, in glove units off his face. Null lets the routine lead. */
+    lookAt(look) {
+      this.#look = look;
+    }
+    /** Points his eyes at a spot on screen, however the page has turned him. */
+    lookAtScreen(x, y) {
+      const m = this.#svg.getScreenCTM();
+      if (!m) return;
+      const p = new DOMPoint(x, y).matrixTransform(m.inverse());
+      const dx = p.x, dy = p.y + 10, n = Math.hypot(dx, dy) || 1, k = Math.min(1, n / 40) * 3.3;
+      this.#look = [dx / n * k, dy / n * k];
+    }
+    /** Draws one frame. True once his plays are over and he idles. */
+    #frame(now) {
+      const o = this.#o, len = o.every || LENGTH[o.routine];
+      const dt = this.#last ? clamp((now - this.#last) / 1e3, 0, 0.05) : 0;
+      this.#last = now;
+      let t;
+      if (this.#once >= 0) {
+        t = (now - this.#once) / 1e3;
+        if (t > len) this.#once = -1;
+      } else t = (now - this.#t0) / 1e3;
+      const done = !!o.count && t >= o.count * len;
+      let u;
+      if (o.calm) u = 0;
+      else if (this.#once >= 0) u = clamp(t / len);
+      else u = t < 0 || done ? 0 : t % len / len;
+      const f = ROUTINES[o.routine](u, t);
+      const idle = this.#once < 0 && (t < 0 || done);
+      if (idle && !o.calm) {
+        if (now > this.#nextBlink) this.#nextBlink = now + 2400 + Math.random() * 2600;
+        f.blink = Math.min(f.blink, this.#nextBlink - now < 200 ? 0.1 + 0.9 * Math.abs((this.#nextBlink - now - 100) / 100) : 1);
+      }
+      this.#pose = dt ? mixPose(this.#pose, f.pose, 1 - Math.exp(-dt * 16)) : copyPose(f.pose);
+      const w = dt ? (f.rot - this.#rot) / dt : 0;
+      this.#rot = f.rot;
+      [this.#drag, this.#dragV] = spring(this.#drag, this.#dragV, clamp(w * 0.05, -14, 14), 140, 14, dt || 0.016);
+      this.#g.setAttribute("transform", `translate(${f.x.toFixed(2)} ${f.y.toFixed(2)}) translate(0 24) rotate(${f.rot.toFixed(2)}) scale(${f.sx.toFixed(4)} ${f.sy.toFixed(4)}) translate(0 -24)`);
+      const pose = this.#camera && f.cam ? holdCamera(this.#pose, f.cam) : this.#pose;
+      const paths = this.#draw(pose, { look: this.#look ?? f.look, blink: f.blink, drag: o.calm ? 0 : this.#drag, t: o.calm ? 0 : now / 1e3, mood: f.mood, faceRot: -f.rot });
+      if (this.#camera && f.cam) this.#camera(f.cam, paths.index);
+      return idle && t >= 0 && Math.abs(this.#drag) < 0.05;
+    }
+    /** Stops and takes him off the svg. */
+    destroy() {
+      this.pause();
+      this.#g.remove();
+    }
+  };
+
+  // src/lib/waldo/clock.ts
+  var STOP = /* @__PURE__ */ Symbol("stop");
+  var quiet = (p) => p.catch((e) => {
+    if (e !== STOP) throw e;
+  });
+  function freeTween(ms, fn, ease = easeOut) {
+    return new Promise((resolve) => {
+      const t0 = performance.now();
+      const step = (now) => {
+        const k = ms > 0 ? clamp((now - t0) / ms) : 1;
+        fn(ease(k));
+        if (k < 1) requestAnimationFrame(step);
+        else resolve();
+      };
+      requestAnimationFrame(step);
+    });
+  }
+  var Clock = class {
+    /** The current run. Null until the first begins. */
+    run = null;
+    /** Fast-forward to this checkpoint. */
+    ff;
+    /** Milliseconds skipped while fast-forwarding, for a run clock on screen. */
+    skipped = 0;
+    calm;
+    tempo;
+    #onTween;
+    constructor({ ff = null, calm = false, tempo = 1, onTween = () => {
+    } } = {}) {
+      this.ff = ff;
+      this.calm = calm;
+      this.tempo = tempo;
+      this.#onTween = onTween;
+    }
+    /** Starts a new run and stops the last one. */
+    begin() {
+      this.stopRun();
+      this.run = { stopped: false, pending: /* @__PURE__ */ new Set() };
+      return this.run;
+    }
+    /** True while a run is going. */
+    get running() {
+      return !!this.run && !this.run.stopped;
+    }
+    /** How many waits and tweens the current run has pending. */
+    get pending() {
+      return this.run && !this.run.stopped ? this.run.pending.size : 0;
+    }
+    wait(ms) {
+      const me = this.run;
+      if (!me || me.stopped) return Promise.reject(STOP);
+      if (this.ff || ms <= 0) {
+        this.skipped += this.ff ? ms : 0;
+        return Promise.resolve();
+      }
+      return new Promise((resolve, reject) => {
+        const cancel = () => {
+          clearTimeout(t);
+          reject(STOP);
+        };
+        const t = setTimeout(() => {
+          me.pending.delete(cancel);
+          resolve();
+        }, ms);
+        me.pending.add(cancel);
+      });
+    }
+    tween(ms, fn, ease = easeOut) {
+      const me = this.run;
+      if (!me || me.stopped) return Promise.reject(STOP);
+      const dur = ms * this.tempo;
+      if (this.ff || this.calm || dur <= 0) {
+        if (this.ff) this.skipped += dur;
+        fn(ease(1));
+        this.#onTween();
+        return Promise.resolve();
+      }
+      this.#onTween();
+      return new Promise((resolve, reject) => {
+        const t0 = performance.now();
+        let raf = 0;
+        const cancel = () => {
+          cancelAnimationFrame(raf);
+          reject(STOP);
+        };
+        const step = (now) => {
+          const k = clamp((now - t0) / dur);
+          fn(ease(k));
+          if (k < 1) raf = requestAnimationFrame(step);
+          else {
+            me.pending.delete(cancel);
+            resolve();
+          }
+        };
+        me.pending.add(cancel);
+        raf = requestAnimationFrame(step);
+      });
+    }
+    /** Stops the current run: every pending wait and tween rejects with STOP. */
+    stopRun() {
+      const me = this.run;
+      if (!me || me.stopped) return;
+      me.stopped = true;
+      for (const cancel of me.pending) cancel();
+      me.pending.clear();
+    }
+    /** Marks a moment. Fast-forwarding stops here if it was the target. */
+    checkpoint(name) {
+      if (this.ff === name) this.ff = null;
+    }
+  };
+
+  // src/lib/waldo/director.ts
+  function keysOf(text = "") {
+    return text.replace(/^pressing\s*(key:)?\s*/i, "").trim() || "key";
+  }
+  var Director = class {
+    /** The tool the model is running now, if any. */
+    busyTool = "";
+    /** The last tool it ran. */
+    lastTool = "";
+    /** True while an act plays. */
+    acting = false;
+    #w;
+    #o;
+    #seq = 0;
+    #thinkT;
+    constructor(waldo, o) {
+      this.#w = waldo;
+      this.#o = o;
+    }
+    /**
+     * Plays an act. landed() fires when the hand gets there, which lets the
+     * real act go ahead. Resolves true when it finished, false when a newer
+     * act took over.
+     */
+    async act(m, landed) {
+      this.stopThinking();
+      const mine = ++this.#seq;
+      this.acting = true;
+      const { moves, clock } = this.#w;
+      clock.begin();
+      const T = m.at ?? null;
+      try {
+        switch (T ? m.kind : "") {
+          case "press":
+            await moves.moveTo(T);
+            await moves.press(T, { onImpact: landed });
+            break;
+          case "type":
+            await moves.moveTo(T);
+            await moves.press(T, { onImpact: landed });
+            await moves.type(clamp(m.ms || 400, 200, 4e3));
+            break;
+          case "key":
+            await moves.moveTo(T);
+            await moves.key(keysOf(m.text), landed);
+            break;
+          case "scroll":
+            await moves.moveTo(T, { pose: "palm" });
+            landed();
+            await moves.swipe((m.dy || 0) > 0 ? -1 : 1);
+            break;
+          case "drag":
+            await moves.moveTo(T);
+            await moves.carry(m.to ?? null, landed);
+            break;
+          default:
+            await moves.comeIn();
+            if (m.kind === "app") {
+              landed();
+              await moves.wave();
+            } else if (m.kind === "type") {
+              await moves.nod(landed);
+              await moves.type(clamp(m.ms || 400, 200, 4e3));
+            } else if (m.kind === "key") await moves.key(keysOf(m.text), landed);
+            else await moves.nod(landed);
+        }
+      } catch (e) {
+        if (e !== STOP) throw e;
+      } finally {
+        landed();
+      }
+      if (mine !== this.#seq) return false;
+      this.acting = false;
+      if (!this.busyTool) this.maybeThink();
+      return true;
+    }
+    /** The act is on another screen: he goes out of sight here. */
+    away() {
+      this.stopThinking();
+      this.acting = false;
+      const { moves, clock, geometry } = this.#w;
+      clock.begin();
+      void quiet(moves.retreat(geometry.home(), 380));
+    }
+    /** A tool call starts. While the model looks, he looks too. */
+    busy(tool) {
+      this.busyTool = tool || "tool";
+      this.lastTool = this.busyTool;
+      clearTimeout(this.#thinkT);
+      if (!this.#o.free() || this.busyTool !== "see") return;
+      const mind = this.#w.mind;
+      if (mind.on && mind.settled) mind.setMode("look");
+      else if (!mind.on && !this.acting) this.think("look");
+    }
+    /** The tool call is over. After a look he reads, else he thinks again soon. */
+    idle() {
+      this.busyTool = "";
+      const mind = this.#w.mind;
+      if (mind.on && mind.settled && mind.mode === "look") mind.setMode("read");
+      else if (!mind.on) this.maybeThink();
+    }
+    /** A screenshot is taken: out comes the camera. shot is the area, when it is not the whole screen. */
+    shutter(shot = null) {
+      if (!this.#o.free()) return;
+      const { moves, geometry } = this.#w, { w, h } = geometry.size();
+      const aim = shot ? { x: shot.x + shot.w / 2, y: shot.y + shot.h / 2 } : { x: w / 2, y: h / 2 };
+      const whole = !shot || shot.w >= w * 0.96 && shot.h >= h * 0.96;
+      void quiet(moves.snap({ aim, shot: whole ? null : shot }));
+    }
+    /** Thinks after a short pause, unless a tool call or an act comes first. */
+    maybeThink(delay = 380) {
+      clearTimeout(this.#thinkT);
+      this.#thinkT = setTimeout(() => {
+        if (!this.acting && !this.busyTool) this.think(this.lastTool === "see" ? "read" : "drum");
+      }, delay);
+    }
+    think(first = "drum") {
+      const mind = this.#w.mind;
+      if (mind.on || !this.#o.free()) return;
+      void mind.start(first, { lookingStill: () => this.busyTool === "see" });
+    }
+    stopThinking() {
+      clearTimeout(this.#thinkT);
+      this.#w.mind.stop();
+    }
+    /** A hard stop opens: he backs off out of sight. It closes: he thinks again. */
+    gate(open) {
+      this.stopThinking();
+      const { moves, clock, geometry } = this.#w;
+      clock.begin();
+      if (open) void quiet(moves.retreat(geometry.home(), 420));
+      else this.maybeThink(600);
+    }
+    /** Stopped: he bounces off dazed and goes. From the panic edge, he is yanked away. */
+    stop(fromPanic = false) {
+      this.stopThinking();
+      const { moves, clock, geometry } = this.#w;
+      clock.begin();
+      if (fromPanic) void quiet(moves.panicRecoil());
+      else void quiet((async () => {
+        await moves.recoil({ dazed: true });
+        await moves.retreat(geometry.home(), 600);
+      })());
+    }
+    /** Paused: he steps back with his palm up, and waits for play. */
+    pause() {
+      this.stopThinking();
+      const { moves, clock, hand, geometry } = this.#w, { w, h } = geometry.size();
+      clock.begin();
+      hand.look = { x: w / 2, y: h / 2 };
+      void moves.setPose("palm", 260);
+      void quiet(moves.goTo(geometry.rest(), 480, easeOut));
+    }
+    /** Play: he carries on, and thinks again once the model's next call ends. */
+    play() {
+      const { moves, hand } = this.#w;
+      hand.mood = "";
+      void moves.setPose("open", 220);
+      if (!this.busyTool && !this.acting) this.maybeThink(300);
+    }
+    /** The session ends: he goes out of sight. */
+    end() {
+      this.stopThinking();
+      this.busyTool = "";
+      this.acting = false;
+      const { moves, clock, geometry } = this.#w;
+      clock.begin();
+      void quiet(moves.retreat(geometry.home(), 420));
+    }
+    /** Puts him back home at once, ready for the next session. */
+    reset() {
+      const { hand, geometry, clock } = this.#w;
+      clock.begin();
+      Object.assign(hand, geometry.home(), { sx: 1, sy: 1, bob: 0, mood: "", pose: copyPose(POSES.open), taps: [0, 0, 0] });
+      this.#w.kick();
+    }
+  };
+
+  // src/lib/waldo/fx.ts
+  function spawn(layer, cls, at, ms) {
+    const e = document.createElement("span");
+    e.className = cls;
+    e.style.left = `${at.x}px`;
+    e.style.top = `${at.y}px`;
+    layer.appendChild(e);
+    setTimeout(() => e.remove(), ms);
+    return e;
+  }
+  function rays(parent, n, offset) {
+    for (let i = 0; i < n; i++) {
+      const line = document.createElement("i");
+      line.style.setProperty("--a", `${i * (360 / n) + offset}deg`);
+      parent.appendChild(line);
+    }
+  }
+  var Fx = class {
+    layers;
+    constructor(layers) {
+      this.layers = layers;
+    }
+    /** The ring a press leaves. */
+    ripple(T) {
+      spawn(this.layers.under, "waldo-ripple", T, 700);
+    }
+    /** Lines that fly out on impact. */
+    burst(T) {
+      rays(spawn(this.layers.over, "waldo-burst", T, 650), 8, 22.5);
+    }
+    /** The panic stop: two shockwaves and a bigger burst. */
+    panicBurst(T) {
+      spawn(this.layers.under, "waldo-panic-wave", T, 800);
+      spawn(this.layers.under, "waldo-panic-wave w2", T, 800);
+      rays(spawn(this.layers.over, "waldo-panic-burst", T, 750), 12, 15);
+    }
+    /** A keycap pops off the fingertip with the key on it, and floats away. */
+    keycap(T, label, delay = 0) {
+      const e = spawn(this.layers.over, "waldo-keycap", T, 900 + delay);
+      e.textContent = label;
+      if (delay) e.style.animationDelay = `${delay}ms`;
+    }
+    /** Speed lines beside the palm, the way the page moves. dir 1 is down. */
+    streaks(T, dir) {
+      const e = spawn(this.layers.under, "waldo-streaks", T, 520);
+      e.style.setProperty("--dir", String(dir < 0 ? -1 : 1));
+      for (let i = 0; i < 3; i++) e.appendChild(document.createElement("i"));
+    }
+    /** The camera's flash: the edge of the scene lights up. */
+    flash() {
+      const e = document.createElement("span");
+      e.className = "waldo-flash";
+      this.layers.frame.appendChild(e);
+      setTimeout(() => e.remove(), 600);
+    }
+    /** Viewfinder corners snap onto what he shot. */
+    viewfinder(r) {
+      const e = spawn(this.layers.over, "waldo-viewfinder", r, 900);
+      e.style.width = `${r.w}px`;
+      e.style.height = `${r.h}px`;
+      for (let i = 0; i < 4; i++) e.appendChild(document.createElement("i"));
+    }
+  };
+  function keyLabel(chord) {
+    const MAP = {
+      cmd: "\u2318",
+      command: "\u2318",
+      shift: "\u21E7",
+      alt: "\u2325",
+      option: "\u2325",
+      opt: "\u2325",
+      ctrl: "\u2303",
+      control: "\u2303",
+      fn: "fn",
+      return: "\u21A9",
+      enter: "\u21A9",
+      tab: "\u21E5",
+      esc: "esc",
+      escape: "esc",
+      delete: "\u232B",
+      backspace: "\u232B",
+      forwarddelete: "\u2326",
+      space: "space",
+      up: "\u2191",
+      down: "\u2193",
+      left: "\u2190",
+      right: "\u2192",
+      home: "\u2196",
+      end: "\u2198",
+      pageup: "\u21DE",
+      pagedown: "\u21DF"
+    };
+    return chord.trim().split("+").map((k) => {
+      const key = k.trim().toLowerCase();
+      if (MAP[key]) return MAP[key];
+      return key.length === 1 ? key.toUpperCase() : key;
+    }).join("");
+  }
+
+  // src/lib/waldo/moves.ts
+  var TYPE_ORDER = [2, 1, 0, 1];
+  var Moves = class {
+    #puppet;
+    #time;
+    #fx;
+    #geo;
+    #kick;
+    #typed = 0;
+    #snapping = false;
+    constructor(puppet, time, fx, geo, kick = () => {
+    }) {
+      this.#puppet = puppet;
+      this.#time = time;
+      this.#fx = fx;
+      this.#geo = geo;
+      this.#kick = kick;
+    }
+    get #hand() {
+      return this.#puppet.hand;
+    }
+    /** Point from below right, like an arm from off screen. */
+    aimRot(T) {
+      const R = this.#geo.reach();
+      return clamp(Math.atan2(T.x - R.x, -(T.y - R.y)), -1.5, 0.3);
+    }
+    /** Where the hand goes so the fingertip lands on T. */
+    placeFor(T, rot) {
+      const hand = this.#hand, tip = fingertip(POSES.point);
+      const c = Math.cos(rot), s = Math.sin(rot);
+      return { x: T.x - (tip.x * c - tip.y * s) * hand.sc, y: T.y - (tip.x * s + tip.y * c) * hand.sc };
+    }
+    /** True while he is out of sight past the right edge. */
+    get offstage() {
+      return this.#hand.x > this.#geo.size().w - 10;
+    }
+    setPose(to, ms = 220, ease = easeOut) {
+      const hand = this.#hand;
+      const from = copyPose(hand.pose), want = typeof to === "string" ? POSES[to] : to;
+      return quiet(this.#time.tween(ms, (k) => {
+        hand.pose = mixPose(from, want, k);
+      }, ease));
+    }
+    goTo(p, ms, ease = swing) {
+      const hand = this.#hand;
+      const from = { x: hand.x, y: hand.y, rot: hand.rot };
+      return this.#time.tween(ms, (k) => {
+        hand.x = lerp(from.x, p.x, k);
+        hand.y = lerp(from.y, p.y, k);
+        hand.rot = lerp(from.rot, p.rot, k);
+      }, ease);
+    }
+    /** Quick over short hops, never slow over long ones. */
+    travel(p) {
+      const hand = this.#hand;
+      return clamp(Math.hypot(p.x - hand.x, p.y - hand.y) * 0.3, 190, 440);
+    }
+    /** Reaches so the fingertip lands on T. ms defaults to the distance. */
+    moveTo(T, { ms, pose = "point" } = {}) {
+      const rot = this.aimRot(T);
+      this.#hand.look = T;
+      const p = { ...this.placeFor(T, rot), rot };
+      const dur = ms ?? this.travel(p);
+      void this.setPose(pose, Math.min(dur, 240));
+      return this.goTo(p, dur);
+    }
+    /** Into the corner if he is out of sight, so a key press has a hand to show it. */
+    async comeIn() {
+      if (this.offstage) await this.goTo(this.#geo.rest(), 340, easeOut);
+    }
+    /** Back to waiting, or out of sight. */
+    retreat(to = this.#geo.rest(), ms = 520) {
+      const { w, h } = this.#geo.size();
+      this.#hand.look = { x: w / 2, y: h / 2 };
+      void this.setPose("open", 300);
+      return this.goTo(to, ms, easeOut);
+    }
+    /**
+     * A click with some personality: wind-up, a stretched jab past the target,
+     * a squash and a burst on impact, then a wobbly spring back. With bonk, he
+     * stops at the impact: the button pushed back.
+     */
+    async press(T, { onImpact, bonk = false } = {}) {
+      const hand = this.#hand, time = this.#time;
+      const c = Math.cos(hand.rot), s = Math.sin(hand.rot);
+      const x0 = hand.x, y0 = hand.y, r0 = hand.rot;
+      const along = (d) => {
+        hand.x = x0 + s * d;
+        hand.y = y0 - c * d;
+      };
+      await time.tween(140, (k) => {
+        along(-20 * k);
+        hand.rot = r0 - 0.14 * k;
+        hand.sx = 1 + 0.07 * k;
+        hand.sy = 1 - 0.09 * k;
+      });
+      await time.tween(75, (k) => {
+        along(-20 + 31 * k);
+        hand.rot = r0 - 0.14 + 0.18 * k;
+        hand.sx = 1.07 - 0.17 * k;
+        hand.sy = 0.91 + 0.25 * k;
+      }, (k) => k * k);
+      hand.blink = 0.12;
+      this.#fx.burst(T);
+      this.#fx.ripple(T);
+      onImpact?.();
+      await time.tween(70, (k) => {
+        hand.sx = 0.9 + 0.26 * k;
+        hand.sy = 1.16 - 0.32 * k;
+      });
+      if (bonk) {
+        Object.assign(hand, { sx: 1, sy: 1, blink: 1 });
+        return;
+      }
+      await time.tween(480, (k) => {
+        const d = Math.exp(-5.2 * k) * Math.cos(k * 19);
+        along(11 * d);
+        hand.rot = r0 + 0.04 * (1 - k) + 0.12 * d;
+        hand.sx = 1 + 0.15 * d;
+        hand.sy = 1 - 0.17 * d;
+        hand.blink = Math.min(1, 0.12 + k * 4);
+      }, linear);
+      Object.assign(hand, { x: x0, y: y0, rot: r0, sx: 1, sy: 1, blink: 1 });
+    }
+    /** A nod of the whole hand: the fallback for an act with no spot to point at. */
+    async nod(onImpact) {
+      const hand = this.#hand, y0 = hand.y;
+      await this.#time.tween(80, (k) => {
+        hand.y = y0 + 7 * k;
+        hand.sy = 1 - 0.07 * k;
+      });
+      onImpact?.();
+      await this.#time.tween(170, (k) => {
+        hand.y = y0 + 7 * (1 - k);
+        hand.sy = 0.93 + 0.07 * k;
+      });
+    }
+    /**
+     * A key press: a short wind-up, then a jab of the pointing finger into the
+     * key, and a keycap pops off the fingertip with the key on it. It lands in
+     * 80 ms, as fast as a nod. text holds one chord or several: "cmd+s, return".
+     */
+    async key(text, onImpact) {
+      const hand = this.#hand, time = this.#time, y0 = hand.y;
+      const chords = text.split(",").map((k) => k.trim()).filter(Boolean).slice(0, 3);
+      void this.setPose("point", 60);
+      await time.tween(35, (k) => {
+        hand.y = y0 - 5 * k;
+        hand.sx = hand.sy = 1 + 0.04 * k;
+      });
+      await time.tween(45, (k) => {
+        hand.y = y0 - 5 + 13 * k;
+        hand.sx = hand.sy = 1.04 - 0.1 * k;
+      }, (k) => k * k);
+      onImpact?.();
+      const f = fingertip(POSES.point), tip = this.#puppet.toScene(f.x, f.y);
+      chords.forEach((chord, i) => this.#fx.keycap({ x: tip.x, y: tip.y - 8 }, keyLabel(chord), i * 140));
+      await time.tween(260, (k) => {
+        const d = Math.exp(-5 * k) * Math.cos(k * 15);
+        hand.y = y0 + 8 * d;
+        hand.sx = hand.sy = 1 - 0.06 * d;
+      }, linear);
+      Object.assign(hand, { y: y0, sx: 1, sy: 1 });
+    }
+    /** One finger dips and lifts, as on a key. The next finger in turn goes next. */
+    #tap() {
+      const hand = this.#hand, i = TYPE_ORDER[this.#typed++ % TYPE_ORDER.length];
+      return quiet(this.#time.tween(95, (k) => {
+        const v = bump(k);
+        hand.taps[i] = v;
+        hand.bob = 2.5 + 1.6 * v;
+      }, linear));
+    }
+    /**
+     * Typing for ms milliseconds while the app types for real: the fingers
+     * take turns tapping, a dozen taps a second at most, so it reads at any speed.
+     */
+    async type(ms) {
+      const hand = this.#hand, time = this.#time;
+      if (time.calm || time.ff) return;
+      void this.setPose("relaxed", 120);
+      const t0 = performance.now();
+      try {
+        while (performance.now() - t0 < ms - 60) {
+          void this.#tap();
+          await time.wait(Math.min(85, ms));
+        }
+        await time.wait(90);
+      } finally {
+        hand.taps = [0, 0, 0];
+        hand.bob = 0;
+      }
+    }
+    /** Types text into node at about cps characters a second, a tap for each, behind a caret. */
+    async typeInto(node, text, { cps = 26, caretClass = "caret" } = {}) {
+      const hand = this.#hand;
+      node.textContent = "";
+      const txt = document.createTextNode("");
+      const caret = document.createElement("span");
+      caret.className = caretClass;
+      node.append(txt, caret);
+      void this.setPose("relaxed", 120);
+      try {
+        for (let i = 1; i <= text.length; i++) {
+          txt.data = text.slice(0, i);
+          if (text[i - 1] !== " ") void this.#tap();
+          await this.#time.wait(1e3 / cps * (0.55 + Math.random() * 0.9));
+        }
+      } finally {
+        hand.taps = [0, 0, 0];
+        hand.bob = 0;
+        caret.remove();
+      }
+    }
+    /** Scrolling: two strokes of the palm the way the page moves, with speed lines. dir 1 is down. */
+    async swipe(dir) {
+      const hand = this.#hand, y0 = hand.y;
+      this.#fx.streaks(this.#puppet.palm(), dir);
+      for (let i = 0; i < 2; i++) {
+        await this.#time.tween(150, (k) => {
+          hand.y = y0 + dir * 28 * k;
+        });
+        await this.#time.tween(130, (k) => {
+          hand.y = y0 + dir * 28 * (1 - k);
+        });
+      }
+    }
+    /** A drag, once he is on its start: he grabs, carries to Z, and lets go. */
+    async carry(Z, onGrab) {
+      const hand = this.#hand;
+      await this.setPose("fist", 110);
+      const f = fingertip(POSES.fist);
+      this.#fx.ripple(this.#puppet.toScene(f.x, f.y));
+      onGrab?.();
+      if (Z) {
+        const rot = this.aimRot(Z);
+        hand.look = Z;
+        await this.goTo({ ...this.placeFor(Z, rot), rot }, 420, easeOut);
+        this.#fx.ripple(Z);
+      }
+      await this.setPose("open", 200);
+    }
+    async wave() {
+      const hand = this.#hand;
+      await this.setPose("palm", 200);
+      const r0 = hand.rot;
+      await this.#time.tween(950, (k) => {
+        hand.rot = r0 + Math.sin(k * Math.PI * 4) * 0.24;
+      }, linear);
+      hand.rot = r0;
+    }
+    /** He bounces off: refused by a panel, or stopped. Dazed gives him crossed eyes. */
+    async recoil({ dazed = false } = {}) {
+      const hand = this.#hand;
+      const c = Math.cos(hand.rot), s = Math.sin(hand.rot);
+      const x0 = hand.x, y0 = hand.y, r0 = hand.rot;
+      void this.setPose("open", 150);
+      if (dazed) hand.mood = "out";
+      await this.#time.tween(520, (k) => {
+        hand.x = x0 - s * 54 * easeOut(k);
+        hand.y = y0 + c * 54 * easeOut(k);
+        hand.rot = r0 + Math.sin(k * 16) * 0.14 * (1 - k);
+      }, linear);
+    }
+    /** The panic stop: a startled jump with crossed eyes, a whip of the hose, and a yank out of sight. */
+    async panicRecoil() {
+      const hand = this.#hand;
+      const x0 = hand.x, y0 = hand.y, r0 = hand.rot;
+      void this.setPose("palm", 90);
+      hand.mood = "out";
+      this.#puppet.whip(14);
+      if (!this.offstage) this.#fx.burst({ x: x0, y: y0 });
+      await this.#time.tween(115, (k) => {
+        const j = Math.sin(k * Math.PI);
+        hand.x = x0 - 26 * k;
+        hand.y = y0 - 34 * j;
+        hand.rot = r0 - 0.28 * k;
+        hand.sx = 1 + 0.22 * j;
+        hand.sy = 1 - 0.18 * j;
+      }, easeOut);
+      const x1 = hand.x, y1 = hand.y, r1 = hand.rot, H = this.#geo.home();
+      await this.#time.tween(430, (k) => {
+        const e = k * k * (3 - 2 * k);
+        hand.x = lerp(x1, H.x, e);
+        hand.y = lerp(y1, H.y, e) + Math.sin(k * Math.PI * 3) * 14 * (1 - k);
+        hand.rot = lerp(r1, H.rot, e) + Math.sin(k * 20) * 0.22 * (1 - k);
+        hand.sx = 1 - 0.14 * Math.sin(k * Math.PI);
+        hand.sy = 1 + 0.16 * Math.sin(k * Math.PI);
+      }, linear);
+      hand.sx = 1;
+      hand.sy = 1;
+    }
+    /** The OK sign lands with a little boing. */
+    async okPop() {
+      const hand = this.#hand;
+      await this.setPose("ok", 520, backOut);
+      await this.#time.tween(460, (k) => {
+        const d = Math.exp(-6 * k) * Math.sin(k * 17);
+        hand.sx = 1 + 0.16 * d;
+        hand.sy = 1 + 0.16 * d;
+      }, linear);
+      hand.sx = hand.sy = 1;
+    }
+    /** Dizzy: spiral eyes, stars round his head, and a woozy sway. */
+    async dizzy(ms = 2200) {
+      const hand = this.#hand, r0 = hand.rot;
+      hand.mood = "dizzy";
+      void this.setPose("open", 200);
+      try {
+        await this.#time.tween(ms, (k) => {
+          hand.rot = r0 + Math.sin(k * ms / 130) * 0.22 * Math.min(1, (1 - k) * 5);
+        }, linear);
+      } finally {
+        hand.mood = "";
+        hand.rot = r0;
+      }
+    }
+    /** He has had enough: crossed eyes, he flops over, and then pulls himself together. */
+    async flop() {
+      const hand = this.#hand, r0 = hand.rot, y0 = hand.y;
+      hand.mood = "out";
+      void this.setPose("fist", 220);
+      try {
+        await this.#time.tween(460, (k) => {
+          hand.rot = r0 + 1.1 * k + Math.sin(k * 9) * 0.08 * (1 - k);
+          hand.y = y0 + 18 * k;
+        }, backOut);
+        await this.#time.wait(900);
+        await this.#time.tween(420, (k) => {
+          hand.rot = lerp(r0 + 1.1, r0, k);
+          hand.y = lerp(y0 + 18, y0, k);
+        });
+      } finally {
+        hand.mood = "";
+      }
+      await this.setPose("open", 200);
+    }
+    /** His half of a high five. Outside any run, so it never stops a demo. */
+    async highFive() {
+      const hand = this.#hand;
+      this.#fx.burst(this.#puppet.palm());
+      hand.blink = 0.1;
+      this.#kick();
+      await freeTween(460, (k) => {
+        const d = Math.exp(-5 * k) * Math.sin(k * 18);
+        hand.sx = 1 + 0.15 * d;
+        hand.sy = 1 - 0.15 * d;
+      }, linear);
+      Object.assign(hand, { sx: 1, sy: 1, blink: 1 });
+    }
+    /**
+     * A screenshot: out pops his tiny camera, his index pushes the shutter,
+     * the flash fires and lights the edge of the screen, he winces at his own
+     * flash, the lens glints, and the camera goes away. shot is the area he
+     * captured, framed by a viewfinder when it is not the whole scene. About
+     * 0.8 seconds. A second shot while the camera is out just fires again.
+     */
+    async snap({ aim, shot = null, onFlash } = {}) {
+      const hand = this.#hand, cam = hand.camera, time = this.#time;
+      const fire = () => {
+        cam.flash = 1;
+        this.#fx.flash();
+        if (shot) this.#fx.viewfinder(shot);
+        hand.blink = 0.1;
+        onFlash?.();
+      };
+      if (this.#snapping) {
+        fire();
+        return;
+      }
+      this.#snapping = true;
+      if (aim) hand.look = aim;
+      try {
+        await time.tween(200, (k) => {
+          cam.show = k;
+        }, backOut);
+        await time.tween(60, () => {
+        });
+        await time.tween(70, (k) => {
+          cam.press = k;
+          hand.sx = 1 + 0.03 * k;
+          hand.sy = 1 - 0.05 * k;
+        });
+        fire();
+        void quiet(time.tween(320, (k) => {
+          cam.glint = k;
+        }, linear));
+        await time.tween(380, (k) => {
+          cam.flash = 1 - k;
+          cam.press = clamp(1 - k * 3);
+          hand.sx = 1 + 0.03 * (1 - k) * Math.cos(k * 14);
+          hand.sy = 1 - 0.05 * (1 - k) * Math.cos(k * 14);
+          hand.blink = Math.min(1, 0.1 + k * 3);
+        }, easeOut);
+        await time.tween(170, (k) => {
+          cam.show = 1 - k;
+        }, (k) => k * k);
+      } catch (e) {
+        if (e !== STOP) throw e;
+        const from = cam.show;
+        this.#kick();
+        await freeTween(140, (k) => {
+          cam.show = from * (1 - k);
+          cam.flash *= 1 - k;
+        });
+      } finally {
+        Object.assign(cam, { show: 0, press: 0, flash: 0, glint: 0 });
+        hand.sx = 1;
+        hand.sy = 1;
+        this.#snapping = false;
+      }
+    }
+  };
+
+  // src/lib/waldo/stars.ts
+  function starPath(r) {
+    let d = "";
+    for (let i = 0; i < 10; i++) {
+      const a = -Math.PI / 2 + i * Math.PI / 5, k = i % 2 ? r * 0.41 : r;
+      d += `${i ? "L" : "M"}${(Math.cos(a) * k).toFixed(2)} ${(Math.sin(a) * k).toFixed(2)}`;
+    }
+    return d + "Z";
+  }
+  function makeStars(parent, size = 5.6) {
+    const g = el("g", { opacity: 0 }, parent);
+    const d = starPath(size);
+    const stars = [0, 1, 2].map(() => el("path", { d, fill: "#FFC83D", stroke: INK, "stroke-width": size * 0.23, "stroke-linejoin": "round" }, g));
+    return (now, cx, cy, rx, show) => {
+      g.setAttribute("opacity", show ? "1" : "0");
+      if (!show) return;
+      stars.forEach((p, i) => {
+        const a = now / 260 + i * Math.PI * 2 / 3, depth = (Math.sin(a) + 1) / 2;
+        p.setAttribute("transform", `translate(${(cx + Math.cos(a) * rx).toFixed(2)} ${(cy + Math.sin(a) * rx * 0.3).toFixed(2)}) scale(${(0.65 + 0.45 * depth).toFixed(3)})`);
+        p.setAttribute("opacity", (0.45 + 0.55 * depth).toFixed(3));
+      });
+    };
+  }
+
+  // src/lib/waldo/puppet.ts
+  function newHand(at, sc) {
+    return {
+      x: at.x,
+      y: at.y,
+      rot: at.rot,
+      sc,
+      sx: 1,
+      sy: 1,
+      pose: copyPose(POSES.open),
+      look: { x: at.x - 400, y: at.y - 200 },
+      eyes: null,
+      blink: 1,
+      bob: 0,
+      mood: "",
+      taps: [0, 0, 0],
+      camera: { show: 0, press: 0, flash: 0, glint: 0 }
+    };
+  }
+  var Puppet = class {
+    hand;
+    #o;
+    #armG;
+    #arm;
+    #handG;
+    #drawGlove;
+    /** His camera, and his index again in front of it, on the shutter. */
+    #drawCamera;
+    #ticks;
+    #drawStars;
+    #marks = [0, 0, 0];
+    #before = [0, 0, 0];
+    #motion;
+    constructor(svg, o) {
+      this.#o = o;
+      this.#armG = el("g", { class: "arm" }, svg);
+      const shadows = o.shadow ? [46, 36].map((w) => el("path", { fill: "none", stroke: "rgb(60, 25, 10)", "stroke-opacity": 0.06, "stroke-width": w, "stroke-linecap": "round", "stroke-linejoin": "round", transform: "translate(0 12)" }, this.#armG)) : [];
+      this.#arm = [
+        ...shadows,
+        el("path", { fill: "none", stroke: INK, "stroke-width": 31, "stroke-linecap": "round", "stroke-linejoin": "round" }, this.#armG),
+        el("path", { fill: "none", stroke: ORANGE, "stroke-width": 24, "stroke-linecap": "round", "stroke-linejoin": "round" }, this.#armG),
+        el("path", { fill: "none", stroke: RIB, "stroke-width": 24, "stroke-dasharray": "3 12", "stroke-opacity": 0.55 }, this.#armG)
+      ];
+      this.#handG = el("g", { class: "hand" }, svg);
+      this.#drawGlove = makeGlove(this.#handG);
+      this.#drawCamera = makeHeldCamera(this.#handG);
+      const ticks = el("g", { stroke: INK, "stroke-width": 2.6, "stroke-linecap": "round", fill: "none" }, this.#handG);
+      this.#ticks = TAPPERS.map(() => [el("path", {}, ticks), el("path", {}, ticks)]);
+      this.#drawStars = makeStars(this.#handG, 13);
+      this.hand = newHand(o.start, o.sc ?? 0.8);
+      this.#motion = { t: performance.now(), px: this.hand.x, py: this.hand.y, drag: 0, dragV: 0, amp: 0, ampV: 0 };
+    }
+    /** True while the fingers or the hose still move after the hand stopped. */
+    get settling() {
+      const m = this.#motion;
+      return Math.abs(m.amp) > 0.03 || Math.abs(m.drag) > 0.03 || this.#marks.some((v) => v > 0);
+    }
+    /** Shakes the hose, as when he is yanked away. */
+    whip(amp) {
+      this.#motion.amp = Math.max(this.#motion.amp, amp);
+    }
+    /** Draws one frame. */
+    render(now, { shake = 0, stare = null, wide = false } = {}) {
+      const hand = this.hand, motion = this.#motion;
+      const dt = clamp((now - motion.t) / 1e3, 1e-3, 0.05);
+      motion.t = now;
+      const out = hand.mood === "out";
+      const jit = out ? 0 : shake;
+      const jx = Math.sin(now * 0.058) * 5 * jit, jy = Math.cos(now * 0.073) * 4 * jit, jr = Math.sin(now * 0.065) * 0.045 * jit;
+      const { sc } = hand, x = hand.x + jx, y = hand.y + hand.bob + jy, rot = hand.rot + jr;
+      const c = Math.cos(rot), s = Math.sin(rot);
+      const vx = (hand.x - motion.px) / dt, vy = (hand.y - motion.py) / dt;
+      motion.px = hand.x;
+      motion.py = hand.y;
+      const side = c * vx + s * vy;
+      motion.dragV += ((clamp(-side * 0.018, -18, 18) - motion.drag) * 140 - motion.dragV * 15) * dt;
+      motion.drag += motion.dragV * dt;
+      const wantAmp = Math.max(clamp(Math.hypot(vx, vy) * 6e-3, 0, 9), 9.5 * jit);
+      motion.ampV += ((wantAmp - motion.amp) * 60 - motion.ampV * 7) * dt;
+      motion.amp += motion.ampV * dt;
+      this.#handG.setAttribute("transform", `translate(${x.toFixed(2)} ${y.toFixed(2)}) rotate(${(rot * 180 / Math.PI).toFixed(3)}) scale(${(sc * hand.sx).toFixed(4)} ${(sc * hand.sy).toFixed(4)})`);
+      const target = stare && !out ? stare : hand.look;
+      const lx0 = target.x - x, ly0 = target.y - y;
+      const lx = c * lx0 + s * ly0, ly = -s * lx0 + c * ly0, n = Math.hypot(lx, ly) || 1, k = Math.min(1, n / 50) * 3.3;
+      const look = stare && !out ? [lx / n * k, ly / n * k] : hand.eyes || [lx / n * k, ly / n * k];
+      let pose = holdCamera(hand.pose, hand.camera);
+      if (hand.taps.some((v) => v > 0)) pose = tapPose(pose, hand.taps);
+      const paths = this.#drawGlove(pose, { look, blink: wide && !out ? 1 : hand.blink, drag: motion.drag, t: now / 1e3, mood: hand.mood, faceRot: -rot * 180 / Math.PI });
+      this.#drawCamera(hand.camera, paths.index);
+      this.#drawTicks(pose, dt);
+      this.#drawStars(now, 0, -54, 46, hand.mood === "dizzy");
+      const A = this.#o.anchor(), N = this.#o.samples ?? 44;
+      const wx = x - 30 * s * sc, wy = y + 30 * c * sc;
+      const P = [[A.x, A.y], [A.x - 190, A.y + 14], [wx - s * 130, wy + c * 130], [wx, wy]];
+      let d = "";
+      for (let i = 0; i <= N; i++) {
+        const u = i / N;
+        const bx = bez(P[0][0], P[1][0], P[2][0], P[3][0], u), by = bez(P[0][1], P[1][1], P[2][1], P[3][1], u);
+        const tx = bezD(P[0][0], P[1][0], P[2][0], P[3][0], u), ty = bezD(P[0][1], P[1][1], P[2][1], P[3][1], u);
+        const tl = Math.hypot(tx, ty) || 1;
+        const wob = motion.amp * Math.sin(Math.PI * u) * Math.sin(2 * Math.PI * (u * 1.6 - now / 1e3 * 2.4));
+        d += `${i ? "L" : "M"}${(bx - ty / tl * wob).toFixed(2)} ${(by + tx / tl * wob).toFixed(2)}`;
+      }
+      for (const e of this.#arm) e.setAttribute("d", d);
+    }
+    /** Two short marks pop off a fingertip as it taps, then fade, in glove units. */
+    #drawTicks(pose, dt) {
+      const taps = this.hand.taps, marks = this.#marks, before = this.#before;
+      TAPPERS.forEach((n, i) => {
+        if (taps[i] > 0.7 && before[i] <= 0.7) marks[i] = 1;
+        before[i] = taps[i];
+        marks[i] = Math.max(0, marks[i] - dt * 3.6);
+        const life = marks[i];
+        const lines = this.#ticks[i];
+        if (life <= 0) {
+          for (const line of lines) line.setAttribute("opacity", "0");
+          return;
+        }
+        const D = DIGITS[n], { pts, th } = joints(D, pose[n]), q = pts[3];
+        lines.forEach((line, j) => {
+          const a = (th + (j ? 38 : -38)) * Math.PI / 180, ux = Math.sin(a), uy = -Math.cos(a);
+          const r0 = D.w / 2 + 4 + (1 - life) * 5, r1 = r0 + 9;
+          line.setAttribute("d", `M${(q[0] + ux * r0).toFixed(2)} ${(q[1] + uy * r0).toFixed(2)}L${(q[0] + ux * r1).toFixed(2)} ${(q[1] + uy * r1).toFixed(2)}`);
+          line.setAttribute("opacity", Math.min(1, life * 1.4).toFixed(3));
+        });
+      });
+    }
+    /** A point given in glove units, in the scene. */
+    toScene(gx, gy) {
+      const h = this.hand, c = Math.cos(h.rot), s = Math.sin(h.rot);
+      const lx = gx * h.sc * h.sx, ly = gy * h.sc * h.sy;
+      return { x: h.x + lx * c - ly * s, y: h.y + h.bob + lx * s + ly * c };
+    }
+    /** Where his palm is in the scene: the spot for a high five. */
+    palm() {
+      const hand = this.hand;
+      const c = Math.cos(hand.rot), s = Math.sin(hand.rot);
+      return { x: hand.x + 10 * s * hand.sc, y: hand.y - 10 * c * hand.sc };
+    }
+    /** Takes the arm and the glove back off the svg. */
+    remove() {
+      this.#armG.remove();
+      this.#handG.remove();
+    }
+  };
+
+  // src/lib/waldo/think.ts
+  var cloudCount = 0;
+  function makeCloud(layer) {
+    const id = `waldocloud${++cloudCount}`;
+    const root = document.createElement("div");
+    root.className = "waldo-thought";
+    root.innerHTML = `
+    <svg class="puff p1" style="left:-19px;top:-21px" width="18" height="18" viewBox="-9 -9 18 18">
+      <circle r="4.6" cx="1.6" cy="1.6" fill="${INK}"/><circle r="4.6" fill="#fff" stroke="${INK}" stroke-width="2.4"/>
+    </svg>
+    <svg class="puff p2" style="left:-37px;top:-44px" width="26" height="26" viewBox="-13 -13 26 26">
+      <circle r="7.4" cx="2.2" cy="2.2" fill="${INK}"/><circle r="7.4" fill="#fff" stroke="${INK}" stroke-width="2.4"/>
+    </svg>
+    <svg class="cloud" style="left:-140px;top:-112px" width="104" height="66" viewBox="0 0 104 66">
+      <defs><g id="${id}"><rect x="8" y="26" width="88" height="32" rx="16"/><circle cx="30" cy="30" r="17"/><circle cx="55" cy="21" r="19"/><circle cx="78" cy="30" r="15"/></g></defs>
+      <use href="#${id}" fill="${INK}" transform="translate(3 3)"/>
+      <use href="#${id}" fill="${INK}" stroke="${INK}" stroke-width="5" stroke-linejoin="round"/>
+      <use href="#${id}" fill="#fff"/>
+      <circle class="dot" cx="38" cy="41" r="4.6" fill="${INK}"/>
+      <circle class="dot" cx="53" cy="41" r="4.6" fill="${INK}"/>
+      <circle class="dot" cx="68" cy="41" r="4.6" fill="${INK}"/>
+    </svg>`;
+    layer.appendChild(root);
+    return { root, dots: Array.from(root.querySelectorAll(".dot")) };
+  }
+  function drumTaps(m) {
+    return [0, 1, 2].map((i) => {
+      const ph = ((m * 1.55 - i * 0.15) % 1 + 1) % 1;
+      return ph < 0.22 ? Math.sin(ph / 0.22 * Math.PI) : 0;
+    });
+  }
+  function drumPose(m) {
+    const P = copyPose(POSES.relaxed);
+    const beat = (m * 0.78 % 1 + 1) % 1, thumb = beat < 0.16 ? Math.sin(beat / 0.16 * Math.PI) : 0;
+    P.thumb[1] += 14 * thumb;
+    P.thumb[2] += 10 * thumb;
+    return P;
+  }
+  function hmmPose(m) {
+    const P = copyPose(POSES.point);
+    const wag = m < 1.1 ? Math.sin(m * Math.PI * 2 / 0.55) * Math.exp(-m * 0.6) : 0;
+    P.index[0] += 9 * wag;
+    P.index[1] += 4 * Math.abs(wag);
+    return P;
+  }
+  var Mind = class {
+    /** True from start() until stop(). */
+    on = false;
+    /** True once he has reached his spot. */
+    settled = false;
+    mode = "drum";
+    #hand;
+    #clock;
+    #moves;
+    #o;
+    #cloud;
+    #dots;
+    #base = null;
+    #t0 = 0;
+    #modeT = 0;
+    #eyes = [0, 0];
+    #blinkAt = 0;
+    #last = 0;
+    #checks = 0;
+    #lean = 0;
+    #tilt = 0;
+    constructor(hand, clock, moves, o) {
+      this.#hand = hand;
+      this.#clock = clock;
+      this.#moves = moves;
+      this.#o = o;
+      const { root, dots } = makeCloud(o.layer);
+      this.#cloud = root;
+      this.#dots = dots;
+    }
+    /**
+     * Goes to his spot and starts thinking. first is how he starts: look while
+     * the model looks, read after it has looked. lookingStill says whether the
+     * model still looks once he gets there, else he reads. By default it starts
+     * a new run, so a move in flight stops. A scripted host (the site's demo)
+     * passes fresh false to think inside its own run.
+     */
+    async start(first = "drum", { lookingStill = () => true, fresh = true } = {}) {
+      if (this.on) return;
+      if (fresh) this.#clock.begin();
+      this.on = true;
+      this.settled = false;
+      this.#checks = 0;
+      this.#last = 0;
+      this.#eyes = [0, 0];
+      this.#lean = 0;
+      this.#tilt = 0;
+      this.mode = first;
+      this.#o.onMode?.(first);
+      const hand = this.#hand;
+      hand.look = this.#o.center();
+      const spot = this.#o.spot();
+      try {
+        void this.#moves.setPose("open", 280);
+        await this.#moves.goTo(spot, clamp(Math.hypot(spot.x - hand.x, spot.y - hand.y) * 0.6, 360, 680), easeOut);
+      } catch (e) {
+        if (e !== STOP) throw e;
+        return;
+      }
+      if (!this.on) return;
+      const now = performance.now();
+      this.#base = spot;
+      this.settled = true;
+      this.#t0 = now;
+      this.#blinkAt = now + 900;
+      this.setMode(first === "look" && !lookingStill() ? "read" : first, now);
+    }
+    /** The spot he floats around while thinking. Null until he gets there. */
+    get base() {
+      return this.#base;
+    }
+    stop() {
+      if (!this.on) return;
+      this.on = false;
+      this.settled = false;
+      const hand = this.#hand;
+      hand.eyes = null;
+      hand.blink = 1;
+      hand.taps = [0, 0, 0];
+      hand.bob = 0;
+      this.showCloud(false);
+      this.#o.onMode?.(null);
+    }
+    setMode(mode, now = performance.now()) {
+      this.mode = mode;
+      this.#modeT = now;
+      this.#o.onMode?.(mode);
+      this.showCloud(mode === "drum" || mode === "hmm" || mode === "check");
+    }
+    /** The cloud shows while he drums, hmms, or checks in, and steps aside while he speaks. */
+    showCloud(on) {
+      this.#cloud.classList.toggle("on", on && this.on && !this.#o.speaking?.());
+    }
+    /** One frame of thinking. Runs before the puppet draws. alarm (0 to 1) pulls him toward a stop. */
+    frame(now, alarm = 0) {
+      const dt = this.#last ? clamp((now - this.#last) / 1e3, 0, 0.05) : 0;
+      this.#last = now;
+      if (!this.settled || !this.#base) {
+        this.#place();
+        return;
+      }
+      const hand = this.#hand, calm = this.#clock.calm, b = this.#base;
+      const t = (now - this.#t0) / 1e3, m = (now - this.#modeT) / 1e3;
+      const live = calm ? 0 : 1, ft = Math.floor(t * 10) / 10, ease = 1 - Math.exp(-dt * 6);
+      const toward = (v, to) => Math.abs(to - v) < 4e-3 ? to : lerp(v, to, ease);
+      this.#lean = toward(this.#lean, this.mode === "look" ? 1 : 0);
+      this.#tilt = toward(this.#tilt, this.mode === "hmm" ? 0.1 : 0);
+      hand.x = b.x + (Math.sin(ft * 1.1) * 2.5 - this.#lean * 10 + alarm * 22) * live;
+      hand.y = b.y + (Math.sin(ft * 2.2) * 4 - this.#lean * 8 - alarm * 12) * live;
+      hand.rot = b.rot + (Math.sin(ft * 1.5 + 0.6) * 0.05 + this.#tilt - this.#lean * 0.08 - alarm * 0.16) * live;
+      if (this.mode === "read" && m > 1.6) this.setMode("drum", now);
+      else if (this.mode === "drum" && m > 2.8) this.setMode("hmm", now);
+      else if (this.mode === "hmm" && m > 1.7) this.setMode(t > 8 && this.#checks < Math.floor(t / 9) ? "check" : "drum", now);
+      else if (this.mode === "check" && m > 1.4) {
+        this.#checks++;
+        this.setMode("drum", now);
+      }
+      let want = POSES.relaxed, lid = 1, taps = [0, 0, 0];
+      let eyes = [-2.5 + Math.sin(t * 0.7) * 0.8, -2.5 + Math.cos(t * 1.05) * 0.5];
+      const alarmed = alarm > 0.22;
+      if (alarmed) want = POSES.palm;
+      else switch (this.mode) {
+        case "look": {
+          const C = this.#o.center();
+          const dx = C.x - hand.x, dy = C.y - hand.y, n = Math.hypot(dx, dy) || 1;
+          const c = Math.cos(hand.rot), s = Math.sin(hand.rot);
+          eyes = [(c * dx + s * dy) / n * 3.2, (-s * dx + c * dy) / n * 3.2];
+          want = POSES.open;
+          break;
+        }
+        case "read": {
+          const line = Math.min(2, Math.floor(m / 0.5)), u = clamp((m - line * 0.5) / 0.5);
+          const across = u < 0.82 ? u / 0.82 : 1 - (u - 0.82) / 0.18;
+          eyes = [-3 + 6 * across, -1.6 + line * 1.5];
+          want = POSES.open;
+          break;
+        }
+        case "drum":
+          if (!calm) {
+            want = drumPose(m);
+            taps = drumTaps(m);
+          }
+          break;
+        case "hmm":
+          want = hmmPose(m);
+          eyes = [-2.9, -2.7];
+          lid = 0.6;
+          break;
+        case "check":
+          eyes = [0, 0.6];
+          if (m > 0.25 && m < 0.33 || m > 0.55 && m < 0.63) lid = 0.1;
+          break;
+      }
+      hand.pose = mixPose(hand.pose, want, 1 - Math.exp(-dt * 11));
+      hand.taps = taps;
+      const k = 1 - Math.exp(-dt * 9);
+      this.#eyes = [lerp(this.#eyes[0], eyes[0], k), lerp(this.#eyes[1], eyes[1], k)];
+      hand.eyes = this.#eyes;
+      if ((this.mode === "drum" || this.mode === "hmm") && now > this.#blinkAt) {
+        hand.blink = 0.1;
+        this.#blinkAt = now + 2200 + Math.random() * 2600;
+      }
+      hand.blink = Math.min(lid, hand.blink + dt * 7);
+      hand.bob = this.mode === "drum" && !alarmed && !calm ? Math.max(...taps) * 1.8 : 0;
+      this.#bounceDots(now);
+      this.#place();
+    }
+    /** The three dots bounce one after another, as a typing indicator does. */
+    #bounceDots(now) {
+      const calm = this.#clock.calm;
+      this.#dots.forEach((d, i) => {
+        const k = ((now / 1e3 - i * 0.16) / 1.15 % 1 + 1) % 1;
+        const up = calm ? 0 : k < 0.28 ? Math.sin(k / 0.28 * Math.PI / 2) : k < 0.62 ? Math.cos((k - 0.28) / 0.34 * Math.PI / 2) : 0;
+        d.setAttribute("cy", (41 - 5 * up).toFixed(2));
+        d.setAttribute("r", (4.6 * (1 + 0.12 * up)).toFixed(2));
+        d.setAttribute("opacity", calm ? ".7" : (0.32 + 0.68 * up).toFixed(3));
+      });
+    }
+    /** The cloud rides at the top left of the glove, at his size. */
+    #place() {
+      const hand = this.#hand;
+      const c = Math.cos(hand.rot), s = Math.sin(hand.rot), lx = -26 * hand.sc, ly = -58 * hand.sc;
+      const x = hand.x + lx * c - ly * s, y = hand.y + hand.bob + lx * s + ly * c;
+      this.#cloud.style.transform = `translate(${x.toFixed(1)}px, ${y.toFixed(1)}px) scale(${(hand.sc / 0.8).toFixed(3)})`;
+    }
+    /** Takes the cloud off the page. */
+    remove() {
+      this.#cloud.remove();
+    }
+  };
+
+  // src/lib/waldo/waldo.ts
+  var Waldo = class {
+    clock;
+    puppet;
+    hand;
+    fx;
+    moves;
+    mind;
+    geometry;
+    /** Draw every frame. The site sets it while the stage is on screen. */
+    alive;
+    /** False while he is scrolled out of view: his moves go on, and nothing is drawn. */
+    visible = true;
+    /** How near a stop the person's pointer is, 0 to 1: he leans toward it and trembles. */
+    alarm = 0;
+    /** Where that pointer is. */
+    alarmAt = null;
+    #o;
+    #looping = false;
+    #lastKick = 0;
+    #lastFrame = 0;
+    #blinkT;
+    #dead = false;
+    constructor(o) {
+      this.#o = o;
+      this.geometry = o.geometry;
+      this.alive = !!o.alive;
+      this.clock = new Clock({ ...o.clock, onTween: this.kick });
+      this.puppet = new Puppet(o.svg, { anchor: o.anchor, start: o.start ?? o.geometry.home(), sc: o.sc, samples: o.samples, shadow: o.shadow });
+      this.hand = this.puppet.hand;
+      this.fx = new Fx(o.layers);
+      this.moves = new Moves(this.puppet, this.clock, this.fx, o.geometry, this.kick);
+      this.mind = new Mind(this.hand, this.clock, this.moves, {
+        spot: o.thinkSpot,
+        center: () => {
+          const { w, h } = o.geometry.size();
+          return { x: w / 2, y: h / 2 };
+        },
+        layer: o.layers.over,
+        onMode: o.onMind,
+        speaking: o.speaking
+      });
+      if (o.blinks) this.#blinkLoop();
+      this.kick();
+    }
+    /** Wakes the frame loop. Every tween calls it as it starts. */
+    kick = () => {
+      this.#lastKick = performance.now();
+      if (!this.#looping && !this.#dead) {
+        this.#looping = true;
+        requestAnimationFrame(this.#frame);
+      }
+    };
+    #frame = (now) => {
+      if (this.#dead || !this.visible) {
+        this.#looping = false;
+        return;
+      }
+      const { mind, clock, puppet } = this;
+      const gap = mind.on && clock.pending === 0 && this.alarm < 0.02 && !this.alive ? 40 : 15;
+      if (now - this.#lastFrame >= gap) {
+        this.#lastFrame = now;
+        this.#o.beforeFrame?.(now);
+        if (mind.on) mind.frame(now, this.alarm);
+        const p = this.alarm;
+        puppet.render(now, { shake: p * p, stare: p > 0.06 ? this.alarmAt : null, wide: p > 0.12 });
+        this.#o.afterFrame?.(now);
+      }
+      const busy = this.alive || mind.on && !clock.calm || clock.pending > 0 || now - this.#lastKick < 900 || puppet.settling || this.alarm > 8e-3 || (this.#o.busy?.() ?? false);
+      if (busy) requestAnimationFrame(this.#frame);
+      else this.#looping = false;
+    };
+    /** Draws a frame now, as after the host moves him by hand. */
+    draw(now = performance.now()) {
+      this.puppet.render(now);
+      this.#o.afterFrame?.(now);
+    }
+    /** One blink. Outside any run, so it never stops a move. */
+    async blink() {
+      const hand = this.hand;
+      this.kick();
+      await freeTween(80, (k) => {
+        hand.blink = 1 - 0.9 * k;
+      });
+      await freeTween(120, (k) => {
+        hand.blink = 0.1 + 0.9 * k;
+      });
+    }
+    #blinkLoop() {
+      this.#blinkT = setTimeout(async () => {
+        const busy = this.mind.on || this.moves.offstage || !!this.hand.mood || this.clock.calm || this.hand.camera.show > 0;
+        if (!this.#dead && !busy) await this.blink();
+        if (!this.#dead) this.#blinkLoop();
+      }, 2200 + Math.random() * 2800);
+    }
+    /** Stops everything and takes him off the page. */
+    destroy() {
+      this.#dead = true;
+      clearTimeout(this.#blinkT);
+      this.clock.stopRun();
+      this.mind.stop();
+      this.mind.remove();
+      this.puppet.remove();
+    }
+  };
+
+  // src/lib/waldo/index.ts
+  var VERSION = 1;
+  return __toCommonJS(index_exports);
+})();
+</script>
+<!-- waldo-motion: end sha256=ce938d2ad3edd5fe -->
+<script>
+"use strict";
+(() => {
+  // ---- Waldo: the shared Waldo, from the waldo-motion block ----
+
+  const M = window.WaldoMotion;
+  const { clamp } = M;
+  const $ = (id) => document.getElementById(id);
+  const body = document.body;
+  /** The person asked macOS to reduce motion: moves land at once. */
+  const calm = matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+  // ---- what the agent says, as Waldo's words ----
+
+  const speech = document.getElementById("speech");
+  let speaking = false, speechTimer = 0;
+
+  /** Above and left of the glove, kept on the display. With the glove out
+   *  of sight, above the bar instead. */
+  function placeSpeech() {
+    if (!speaking) return;
+    const w = speech.offsetWidth, h = speech.offsetHeight;
+    if (hand.x > innerWidth - 30) {
+      speech.style.left = `${((innerWidth - w) / 2).toFixed(0)}px`;
+      speech.style.top = `${(innerHeight - h - 104).toFixed(0)}px`;
+      return;
+    }
+    const c = Math.cos(hand.rot), s = Math.sin(hand.rot), lx = -18 * hand.sc, ly = -62 * hand.sc;
+    const ax = hand.x + lx * c - ly * s, ay = hand.y + lx * s + ly * c;
+    const x = clamp(ax - w, 12, innerWidth - w - 12), y = clamp(ay - h - 14, 12, innerHeight - h - 90);
+    speech.style.left = `${x.toFixed(0)}px`;
+    speech.style.top = `${y.toFixed(0)}px`;
+  }
+
+  function sayIt(text) {
+    if (!here || !body.classList.contains("on") || body.classList.contains("stopped")) return;
+    speech.textContent = text.length > 220 ? `${text.slice(0, 219)}…` : text;
+    speaking = true;
+    W.mind.showCloud(false);
+    speech.classList.add("on");
+    placeSpeech();
+    kick();
+    clearTimeout(speechTimer);
+    speechTimer = setTimeout(hush, clamp(2200 + text.length * 45, 2600, 9000));
+  }
+
+  function hush() {
+    clearTimeout(speechTimer);
+    speaking = false;
+    speech.classList.remove("on");
+    if (W.mind.settled) W.mind.showCloud(W.mind.mode === "drum" || W.mind.mode === "hmm" || W.mind.mode === "check");
+  }
+
+  // ---- the panic edge pulls him: he leans toward your pointer and trembles ----
+
+  const panicEdge = $("panicEdge");
+  const panicState = { p: 0, target: 0, x: innerWidth, y: innerHeight / 2, lastAt: 0 };
+  let lastPull = performance.now();
+  function pull(now) {
+    const dt = clamp((now - lastPull) / 1000, .001, .05);
+    lastPull = now;
+    if (panicState.target > 0 && now - panicState.lastAt > 950) panicState.target = 0;
+    const pk = calm ? 1 : 1 - Math.exp(-dt * (panicState.target > panicState.p ? 18 : 9));
+    panicState.p = Math.abs(panicState.target - panicState.p) < .004 ? panicState.target : M.lerp(panicState.p, panicState.target, pk);
+    if (panicState.p > .01) {
+      panicEdge.classList.add("near");
+      panicEdge.style.setProperty("--panic-p", panicState.p.toFixed(3));
+      panicEdge.style.setProperty("--panic-y", `${clamp(panicState.y, 44, innerHeight - 44).toFixed(1)}px`);
+      panicEdge.style.setProperty("--panic-tag", clamp((panicState.p - .15) / .38).toFixed(3));
+    } else {
+      panicEdge.classList.remove("near");
+    }
+    W.alarm = panicState.p;
+    W.alarmAt = { x: panicState.x, y: panicState.y };
+  }
+
+  /** While the model thinks, he says what he does in the bar. */
+  function thinking(mode) {
+    if (mode === null) {
+      $("barText").classList.remove("dots");
+      return;
+    }
+    $("barText").classList.add("dots");
+    if (mode === "look") caption("Looking at the screen");
+    else if (mode === "read") caption("Reading the screen");
+    else caption(stepCaption || "Thinking");
+  }
+
+  // He reaches in from just past the right edge, low down, waits in the
+  // corner between acts, and thinks low on the right, clear of the bar.
+  const W = new M.Waldo({
+    svg: $("waldo"),
+    layers: { under: $("under"), over: $("over"), frame: body },
+    geometry: {
+      size: () => ({ w: innerWidth, h: innerHeight }),
+      reach: () => ({ x: innerWidth - 60, y: innerHeight + 160 }),
+      home: () => ({ x: innerWidth + 200, y: innerHeight * .8, rot: -1.1 }),
+      rest: () => ({ x: innerWidth - 78, y: innerHeight - 104, rot: -.62 }),
+    },
+    anchor: () => ({ x: innerWidth + 60, y: innerHeight * .82 }),
+    thinkSpot: () => ({ x: innerWidth - 150, y: innerHeight - 232, rot: -.36 }),
+    samples: 48,
+    shadow: true,
+    clock: { calm },
+    beforeFrame: pull,
+    afterFrame: placeSpeech,
+    busy: () => speaking || panicState.target > 0,
+    speaking: () => speaking,
+    onMind: thinking,
+  });
+  const hand = W.hand;
+  const kick = W.kick;
+
+  /** He moves by himself only here, on, and not stopped, paused, or at a gate. */
+  const director = new M.Director(W, {
+    free: () => here && body.classList.contains("on") && !body.classList.contains("gate") && !body.classList.contains("stopped") && !body.classList.contains("paused"),
+  });
+
+  // the bar's glove: a small live Waldo who waves as the box opens, then sleeps
+  const barGlove = $("barGlove");
+  barGlove.textContent = "";
+  const barActor = new M.Actor(barGlove, { routine: "wave", count: 1, sleep: true, calm });
+
+  // What the model is doing, from Waldo's tool calls and the session's stream:
+  // a call runs from touch to idle. Between calls, it thinks.
+  let runActive = false, runTask = "", runAgent = "", stepCount = 0, stepCaption = "";
+  let stepsLog = [];
+
+  function humanStep(line) {
+    const t = (line || "").trim();
+    if (!t) return "Working";
+    if (t.startsWith("see ")) return `Looking at ${t.slice(4)}`;
+    if (t === "see") return "Looking at the screen";
+    if (t.startsWith("click ")) return `Clicking ${t.slice(6)}`;
+    if (t.startsWith("type ")) return `Typing ${t.slice(5)}`;
+    if (t.startsWith("key ")) return `Pressing ${t.slice(4)}`;
+    if (t.startsWith("scroll ")) return `Scrolling ${t.slice(7)}`;
+    if (t.startsWith("drag ")) return `Dragging ${t.slice(5)}`;
+    if (t.startsWith("app open ")) return `Opening ${t.slice(9)}`;
+    if (t.startsWith("app activate ")) return `Bringing ${t.slice(13)} to the front`;
+    if (t.startsWith("app quit ")) return `Quitting ${t.slice(9)}`;
+    if (t.startsWith("app hide ")) return `Hiding ${t.slice(9)}`;
+    if (t === "app list") return "Checking running apps";
+    if (t.startsWith("confirm ")) return `Asking before ${t.slice(8)}`;
+    if (t.startsWith("$ ")) return `Running ${t}`;
+    if (t.startsWith("read ")) return `Reading ${t.slice(5)}`;
+    if (t.startsWith("edit ")) return `Editing ${t.slice(5)}`;
+    if (t.startsWith("write ")) return `Writing ${t.slice(6)}`;
+    if (t.startsWith("search ")) return `Searching for ${t.slice(7)}`;
+    return t;
+  }
+
+  function finishActiveSteps() {
+    for (const s of stepsLog) {
+      if (s.status === "active") s.status = "done";
+    }
+  }
+
+  function markSymbol(status) {
+    switch (status) {
+      case "active": return "●";
+      case "verified": return "✓";
+      case "done": return "·";
+      case "error": return "!";
+      case "say": return "›";
+      case "steer": return "»";
+      default: return "·";
+    }
+  }
+
+  function renderTrail() {
+    const stepEl = $("barStep");
+    if (stepCount > 0) {
+      stepEl.textContent = `Step ${stepCount}`;
+      stepEl.classList.add("on");
+    } else {
+      stepEl.textContent = "";
+      stepEl.classList.remove("on");
+    }
+    const trailEl = $("trail");
+    const showTrail = display.main && (runActive || stepsLog.length > 0);
+    trailEl.classList.toggle("on", showTrail);
+    if (!showTrail) {
+      reportControl();
+      return;
+    }
+    $("trailPrompt").textContent = runTask || "Working on your Mac";
+    const meta = [];
+    if (runAgent) meta.push(`via ${runAgent}`);
+    if (body.classList.contains("bypass")) meta.push("bypass on");
+    if (stepCount > 0) meta.push(stepCount === 1 ? "1 step" : `${stepCount} steps`);
+    else meta.push("starting");
+    $("trailMeta").textContent = meta.join(" · ");
+    const list = $("trailList");
+    list.textContent = "";
+    const items = stepsLog.length > 0
+      ? stepsLog
+      : [{ kind: "tool", text: stepCaption || (runAgent ? `Starting ${runAgent}` : "Starting"), status: "active" }];
+    for (const item of items) {
+      const row = document.createElement("div");
+      row.className = `trail-row ${item.status}`;
+      const mark = document.createElement("span");
+      mark.className = "trail-mark";
+      mark.textContent = markSymbol(item.status);
+      const label = document.createElement("span");
+      label.className = "trail-label";
+      label.textContent = item.text;
+      row.append(mark, label);
+      list.appendChild(row);
+    }
+    list.scrollTop = list.scrollHeight;
+    reportControl();
+  }
+
+  function renderAnswerSteps() {
+    const box = $("answerSteps");
+    box.textContent = "";
+    if (!stepsLog.length) {
+      box.classList.remove("on");
+      return;
+    }
+    box.classList.add("on");
+    for (const item of stepsLog) {
+      const row = document.createElement("div");
+      row.className = `trail-row ${item.status === "active" ? "done" : item.status}`;
+      const mark = document.createElement("span");
+      mark.className = "trail-mark";
+      mark.textContent = markSymbol(item.status === "active" ? "done" : item.status);
+      const label = document.createElement("span");
+      label.className = "trail-label";
+      label.textContent = item.text;
+      row.append(mark, label);
+      box.appendChild(row);
+    }
+    box.scrollTop = box.scrollHeight;
+  }
+
+  function touch(m) {
+    const tool = m.tool || "tool";
+    if (!runActive && tool === "see") {
+      finishActiveSteps();
+      stepCount++;
+      stepCaption = "Looking at the screen";
+      stepsLog.push({ kind: "tool", text: stepCaption, status: "active" });
+      renderTrail();
+    }
+    director.busy(tool);
+  }
+
+  /**
+   * A screenshot is being taken: out comes his camera. The shot comes in
+   * global points. On the display with his hand he takes it; a display
+   * without him that was shot flashes at its edge.
+   */
+  function shutter(m) {
+    if (!body.classList.contains("on")) return;
+    let shot = null, shotHere = true;
+    if (m.w > 0 && m.h > 0) {
+      const L = local(m.x, m.y);
+      shotHere = L.x < display.w && L.y < display.h && L.x + m.w > 0 && L.y + m.h > 0;
+      shot = { x: L.x, y: L.y, w: m.w, h: m.h };
+    }
+    if (here) director.shutter(shotHere ? shot : null);
+    else if (shotHere) {
+      W.fx.flash();
+      if (shot && (shot.w < display.w * .96 || shot.h < display.h * .96)) W.fx.viewfinder(shot);
+    }
+  }
+
+  function idle() {
+    finishActiveSteps();
+    stepCaption = "Thinking";
+    renderTrail();
+    if (!body.classList.contains("on")) {
+      director.busyTool = "";
+      return;
+    }
+    $("barText").classList.add("dots");
+    if (!body.classList.contains("paused") && !body.classList.contains("stopped") && !body.classList.contains("gate")) {
+      caption("Thinking");
+    }
+    director.idle();
+  }
+
+  // ---- the session: what the page shows, from the helper's messages ----
+
+  const post = (m) => { try { window.webkit.messageHandlers.waldo.postMessage(m); } catch (e) { /* a plain browser */ } };
+
+  /** This display, in global screen points (top-left origin), as Waldo counts them. */
+  let display = { x: 0, y: 0, w: innerWidth, h: innerHeight, main: true };
+  /** The last act was on this display, so the hand is here. */
+  let here = true;
+  let lastAt = null, started = 0;
+  let clockTimer = 0, restTimer = 0, stickerTimer = 0, verdictTimer = 0;
+
+  const mine = (x, y) => x >= display.x && x < display.x + display.w && y >= display.y && y < display.y + display.h;
+  const local = (x, y) => ({ x: x - display.x, y: y - display.y });
+
+  /** The stop zones the person left on, so the hints name only what works. */
+  const zones = { corner: false, edge: true };
+  const PAUSED = "Paused. The mouse and keyboard are yours.";
+  function lockedText() {
+    if (zones.edge) return "Waldo has the mouse and keyboard. Press esc to pause, or slide to the right edge to stop.";
+    if (zones.corner) return "Waldo has the mouse and keyboard. Press esc to pause, or push into the top-left corner to stop.";
+    return "Waldo has the mouse and keyboard. Press esc to pause.";
+  }
+  function freeText() {
+    if (zones.edge) return "Waldo is working. Slide your pointer to the right edge to stop him.";
+    if (zones.corner) return "Waldo is working. Push your pointer into the top-left corner to stop him.";
+    return "Waldo is working. Press Pause or Stop in the bar to stop him.";
+  }
+
+  function caption(text) {
+    $("barText").textContent = text || "";
+    reportControl();
+  }
+
+  /** Where the pause and play button, Stop, Bypass, and the bottom deck sit, so the
+   *  helper can take a real click on them and let clicks into the input bar. */
+  function reportControl() {
+    requestAnimationFrame(() => {
+      const r = $("barCtl").getBoundingClientRect();
+      const s = $("barStop").getBoundingClientRect();
+      const b = $("barBypass").getBoundingClientRect();
+      const st = $("barSteer").getBoundingClientRect();
+      const d = $("deck").getBoundingClientRect();
+      const on = body.classList.contains("on") && !body.classList.contains("asking");
+      const stop = { x: s.left, y: s.top, w: s.width, h: s.height, shown: on && s.width > 0 };
+      const bypass = { x: b.left, y: b.top, w: b.width, h: b.height, shown: on && b.width > 0 };
+      const steer = { x: st.left, y: st.top, w: st.width, h: st.height, shown: on && st.width > 0 };
+      const deck = { x: d.left, y: d.top, w: d.width, h: d.height };
+      post({ t: "control-rect", x: r.left, y: r.top, w: r.width, h: r.height, shown: on && r.width > 0, stop, bypass, steer, deck });
+    });
+  }
+
+  function setBypass(on, notify) {
+    const was = body.classList.contains("bypass");
+    body.classList.toggle("bypass", !!on);
+    $("askBypassLabel").textContent = "Bypass";
+    $("barBypassLabel").textContent = on ? "Bypass on" : "Bypass";
+    if (notify && was !== !!on && display.main) {
+      sticker(
+        on
+          ? "Bypass permissions on. Hard stops will not ask first."
+          : "Bypass permissions off. Hard stops will ask first.",
+        3200,
+        false
+      );
+    }
+    if (runActive || stepsLog.length > 0) renderTrail();
+    reportControl();
+  }
+
+  function sticker(text, ms, nudge, isPanic = false) {
+    const s = $("sticker");
+    s.textContent = text;
+    s.classList.toggle("panic", !!isPanic);
+    s.classList.add("on");
+    if (nudge) {
+      s.classList.remove("nudge");
+      void s.offsetWidth;
+      s.classList.add("nudge");
+    }
+    reportControl();
+    clearTimeout(stickerTimer);
+    stickerTimer = setTimeout(() => { s.classList.remove("on", "panic"); reportControl(); }, ms);
+  }
+
+  function tick() {
+    const s = Math.max(0, Math.floor((Date.now() - started) / 1000));
+    $("clock").textContent = `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+  }
+
+  function ring(x, y, w, h) {
+    const r = $("ring"), pad = 4;
+    Object.assign(r.style, { left: `${x - pad}px`, top: `${y - pad}px`, width: `${w + pad * 2}px`, height: `${h + pad * 2}px` });
+    r.classList.add("on");
+  }
+  const unring = () => $("ring").classList.remove("on");
+
+  function verdict(T) {
+    const v = $("verdict");
+    v.style.left = `${T.x}px`;
+    v.style.top = `${Math.max(30, T.y - 26)}px`;
+    v.classList.add("on");
+    clearTimeout(verdictTimer);
+    verdictTimer = setTimeout(() => v.classList.remove("on"), 1300);
+  }
+
+  /** He has acted this session, and said so. */
+  let drove = false;
+  const WATCH = "Waldo is looking at your screen.";
+
+  function show(m) {
+    const watch = m.mode === "watch";
+    if (typeof m.bypass === "boolean") setBypass(m.bypass, false);
+    if (typeof m.corner === "boolean") zones.corner = m.corner;
+    if (typeof m.edge === "boolean") zones.edge = m.edge;
+    body.classList.remove("asking");
+    body.classList.toggle("free", !m.locked);
+    body.classList.toggle("watch", watch);
+    body.classList.toggle("nocontrols", m.controls === false);
+    if (!body.classList.contains("on") || body.classList.contains("stopped")) {
+      body.classList.remove("stopped", "gate");
+      hand.mood = "";
+      started = Date.now();
+      tick();
+      clearInterval(clockTimer);
+      clockTimer = setInterval(tick, 1000);
+      body.classList.add("on");
+      drove = false;
+      caption(m.text || stepCaption || (watch ? "Looking at the screen" : "Waldo is working"));
+      if (display.main && watch && !runActive) sticker(WATCH, 3000, false);
+    } else if (m.text) {
+      caption(m.text);
+    }
+    if (!watch && !drove) {
+      drove = true;
+      if (display.main) sticker(m.locked ? lockedText() : freeText(), 4600, false);
+    }
+    renderTrail();
+  }
+
+  /** A run starts from `waldo do` or from Return in the bar. */
+  function beginRun(task, agent, bypass, driver) {
+    // Another app's AI drives: a fresh trail, named for it. A look holds nothing.
+    if (driver) { stepCount = 0; stepsLog = []; runTask = `${agent || "Another app"} is driving Waldo`; }
+    runActive = true;
+    if (task) runTask = task;
+    if (agent) runAgent = agent;
+    if (typeof bypass === "boolean") setBypass(bypass, false);
+    $("answer").classList.remove("on");
+    if (stepCount === 0) {
+      stepCaption = runAgent ? `Starting ${runAgent}` : "Starting";
+    }
+    show({ mode: driver ? "watch" : "drive", locked: !driver && !body.classList.contains("free"), controls: true, text: stepCaption });
+    $("barText").classList.add("dots");
+    caption(stepCaption);
+    renderTrail();
+    if (!W.mind.on && !director.acting) director.think("drum");
+  }
+
+  /** One step from `waldo do`: a tool call, what the agent said, or a tool error. */
+  function step(m) {
+    const kind = m.kind || "tool";
+    const raw = (m.text || "").trim();
+    if (!raw) return;
+    runActive = true;
+    if (!body.classList.contains("on")) {
+      show({ mode: "drive", locked: !body.classList.contains("free"), controls: true, text: stepCaption || "Working" });
+    }
+    if (kind === "say") {
+      sayIt(raw);
+      const short = raw.length > 140 ? `${raw.slice(0, 139)}…` : raw;
+      stepsLog.push({ kind: "say", text: short, status: "say" });
+      stepCaption = raw.length > 90 ? `${raw.slice(0, 89)}…` : raw;
+      if (!director.acting) {
+        $("barText").classList.remove("dots");
+        caption(stepCaption);
+      }
+    } else if (kind === "error") {
+      finishActiveSteps();
+      stepsLog.push({ kind: "error", text: raw, status: "error" });
+      stepCaption = raw;
+      $("barText").classList.remove("dots");
+      caption(raw);
+    } else {
+      finishActiveSteps();
+      stepCount++;
+      const label = humanStep(raw);
+      stepsLog.push({ kind: "tool", raw, text: label, status: "active" });
+      stepCaption = label;
+      if (!director.acting) {
+        $("barText").classList.add("dots");
+        caption(label);
+      }
+      if (!W.mind.on && !director.acting && !raw.startsWith("see")) director.think("drum");
+    }
+    renderTrail();
+  }
+
+  async function act(m) {
+    clearTimeout(restTimer);
+    clearTimeout(verdictTimer);
+    director.stopThinking();
+    $("verdict").classList.remove("on");
+    stepCaption = m.text || "Working";
+    if (!runActive) {
+      finishActiveSteps();
+      stepCount++;
+      stepsLog.push({ kind: "tool", text: stepCaption, status: "active" });
+    } else {
+      for (let i = stepsLog.length - 1; i >= 0; i--) {
+        if (stepsLog[i].kind === "tool") {
+          stepsLog[i].status = "active";
+          if (m.text) stepsLog[i].text = m.text;
+          break;
+        }
+      }
+    }
+    $("barText").classList.remove("dots");
+    caption(stepCaption);
+    renderTrail();
+    const point = typeof m.x === "number" && typeof m.y === "number";
+    if (point) here = mine(m.x, m.y);
+    if (!here) {
+      unring();
+      director.away();
+      return;
+    }
+    let done = false;
+    const landed = () => { if (!done) { done = true; post({ t: "landed", seq: m.seq }); } };
+    // Paused, he does not move. Waldo checks the switch before the real act.
+    if (body.classList.contains("paused") || body.classList.contains("stopped")) {
+      landed();
+      return;
+    }
+    const T = point ? local(m.x, m.y) : null;
+    lastAt = T;
+    if (T && m.w > 0 && m.h > 0) ring(T.x - m.w / 2, T.y - m.h / 2, m.w, m.h);
+    else unring();
+    const to = typeof m.x2 === "number" && typeof m.y2 === "number" ? local(m.x2, m.y2) : null;
+    try {
+      await director.act({ kind: m.kind, at: T, to, ms: m.ms, dy: m.dy, text: m.text }, landed);
+    } finally {
+      landed();
+      setTimeout(unring, 350);
+    }
+  }
+
+  function result(m) {
+    if (m.verified) {
+      for (let i = stepsLog.length - 1; i >= 0; i--) {
+        if (stepsLog[i].kind === "tool") {
+          stepsLog[i].status = "verified";
+          break;
+        }
+      }
+      renderTrail();
+      if (lastAt && here && body.classList.contains("on")) verdict(lastAt);
+    }
+  }
+
+  function gate(on) {
+    body.classList.toggle("gate", on);
+    clearTimeout(restTimer);
+    unring();
+    director.gate(on);
+    if (on) {
+      caption("Waiting for your answer");
+      $("sticker").classList.remove("on");
+    } else {
+      caption(stepCaption || "Waldo is working");
+    }
+  }
+
+  function blocked() {
+    if (!body.classList.contains("on")) return;
+    sticker(body.classList.contains("free") ? freeText() : lockedText(), 3800, true);
+  }
+
+  function cursor(m) {
+    if (!m.near || !body.classList.contains("on") || body.classList.contains("stopped") || body.classList.contains("paused") || body.classList.contains("gate")) {
+      panicState.target = 0;
+      kick();
+      return;
+    }
+    if (typeof m.x !== "number" || typeof m.y !== "number") return;
+    const L = local(m.x, m.y);
+    const dist = Math.max(0, display.w - L.x);
+    const raw = clamp(1 - dist / 220, 0, 1);
+    panicState.x = L.x;
+    panicState.y = L.y;
+    panicState.target = Math.pow(raw, 1.3);
+    panicState.lastAt = performance.now();
+    kick();
+  }
+
+  function panic(m) {
+    panicState.target = 0;
+    panicState.p = 0;
+    panicEdge.classList.remove("near");
+    const hasPt = typeof m.x === "number" && typeof m.y === "number" && mine(m.x, m.y);
+    const L = hasPt ? local(m.x, m.y) : { x: display.w - 4, y: panicState.y || innerHeight / 2 };
+    if (m.by === "right-edge" && (hasPt || display.main)) {
+      panicEdge.style.setProperty("--panic-y", `${clamp(L.y, 44, innerHeight - 44).toFixed(1)}px`);
+      panicEdge.style.setProperty("--panic-p", "1");
+      panicEdge.style.setProperty("--panic-tag", "0");
+      panicEdge.classList.remove("hit");
+      void panicEdge.offsetWidth;
+      panicEdge.classList.add("hit");
+      setTimeout(() => panicEdge.classList.remove("hit"), 680);
+    }
+    if (hasPt) W.fx.panicBurst(L);
+    stopped(true);
+  }
+
+  function stopped(fromPanic = false) {
+    hush();
+    panicState.target = 0;
+    panicState.p = 0;
+    panicEdge.classList.remove("near");
+    body.classList.add("stopped");
+    clearTimeout(restTimer);
+    unring();
+    caption("Stopped. Press play to let him start again.");
+    $("ctlLabel").textContent = "Play";
+    if (fromPanic && display.main) {
+      sticker("Panic stop! The mouse and keyboard are yours.", 4200, true, true);
+    } else {
+      $("sticker").classList.remove("on", "panic");
+    }
+    director.stop(fromPanic);
+  }
+
+  /** Paused: he steps back with his palm up, and waits for play. */
+  function pausedNow() {
+    hush();
+    panicState.target = 0;
+    panicState.p = 0;
+    panicEdge.classList.remove("near");
+    body.classList.add("paused");
+    clearTimeout(restTimer);
+    unring();
+    caption("Paused. Play carries on. Stop ends the task.");
+    $("ctlLabel").textContent = "Play";
+    if (display.main && !body.classList.contains("steering")) sticker(PAUSED, 3200, false);
+    director.pause();
+  }
+
+  /** Play: he carries on. Thinking comes back once the model's next call ends. */
+  function playing() {
+    body.classList.remove("paused", "stopped");
+    panicEdge.classList.remove("near", "hit");
+    $("sticker").classList.remove("panic");
+    $("ctlLabel").textContent = "Pause";
+    caption(stepCaption || (director.busyTool ? "Waldo is working" : "Thinking"));
+    director.play();
+  }
+
+  /** The pause, stop, and bypass switches, wherever the person threw them. */
+  function state(m) {
+    if (typeof m.bypass === "boolean") {
+      setBypass(m.bypass, body.classList.contains("on") || body.classList.contains("asking"));
+    }
+    if (!body.classList.contains("on")) return;
+    const wasPaused = body.classList.contains("paused"), wasStopped = body.classList.contains("stopped");
+    if (m.stopped && !wasStopped) stopped();
+    else if (m.paused && !m.stopped && !wasPaused) pausedNow();
+    else if (!m.paused && !m.stopped && (wasPaused || wasStopped)) playing();
+    reportControl();
+  }
+
+  function end() {
+    hush();
+    panicState.target = 0;
+    panicState.p = 0;
+    panicEdge.classList.remove("near", "hit");
+    clearTimeout(restTimer);
+    clearInterval(clockTimer);
+    unring();
+    director.end();
+    body.classList.remove("on", "asking", "steering", "carding");
+    card = null;
+    clearInterval(cardTimer);
+    $("sticker").classList.remove("on", "panic");
+    $("trail").classList.remove("on");
+    $("answer").classList.remove("on");
+    setPickerOpen(false);
+    setLibraryOpen(false);
+    reportControl();
+    runActive = false;
+    stepCaption = "";
+    body.classList.remove("watch");
+    setTimeout(() => {
+      if (body.classList.contains("on") || body.classList.contains("asking")) return;
+      body.classList.remove("gate", "stopped", "paused");
+      $("ctlLabel").textContent = "Pause";
+      director.reset();
+    }, 460);
+  }
+
+  // ---- steer: a note for the AI, typed while Waldo works ----
+
+  const steerInput = $("steerInput");
+
+  /** The helper paused Waldo for a real click on Steer: the line opens. */
+  function steerOpen() {
+    if (!display.main) return;
+    body.classList.add("steering");
+    $("sticker").classList.remove("on");
+    steerInput.value = "";
+    caption("Steering. Type a note for the AI.");
+    reportControl();
+    steerInput.focus();
+    requestAnimationFrame(() => { steerInput.focus(); reportControl(); });
+  }
+
+  function steerClose(m) {
+    body.classList.remove("steering");
+    steerInput.blur();
+    if (m && m.sent && display.main) sticker("Sent. The AI reads your note with its next step.", 3400, false);
+    reportControl();
+  }
+
+  steerInput.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && !e.isComposing) {
+      e.preventDefault();
+      const text = steerInput.value.trim();
+      if (!text) { post({ t: "steer-cancel" }); return; }
+      steerInput.value = "";
+      stepsLog.push({ kind: "steer", text: `You: ${text}`, status: "steer" });
+      renderTrail();
+      post({ t: "steer", text });
+    } else if (e.key === "Escape") {
+      e.preventDefault();
+      post({ t: "steer-cancel" });
+    }
+  });
+
+  // ---- cards: Waldo asks, and the person answers, in the middle of a run ----
+
+  let card = null, cardTimer = 0, cardAt = 0;
+  const COUNT = ["", "One quick question", "Two quick questions", "Three quick questions"];
+
+  function el(tag, cls, text) {
+    const e = document.createElement(tag);
+    if (cls) e.className = cls;
+    if (text) e.textContent = text;
+    return e;
+  }
+
+  function button(label, cls, fn) {
+    const b = el("button", `cbtn ${cls || ""}`, label);
+    b.type = "button";
+    b.addEventListener("click", (e) => { e.preventDefault(); fn(); });
+    return b;
+  }
+
+  /** The answer goes back once. `mine` is how the trail tells it. */
+  function reply(answer, mine) {
+    if (!card) return;
+    card = null;
+    if (mine) {
+      stepsLog.push({ kind: "steer", text: `You: ${mine}`, status: "steer" });
+      renderTrail();
+    }
+    post({ t: "card", answer });
+  }
+
+  /** A row of answers. One is always picked. Other opens a line to type in. */
+  function options(list, picked, onPick) {
+    const row = el("div", "card-opts");
+    const show = (on) => { for (const b of row.querySelectorAll(".opt")) b.classList.toggle("on", b === on); };
+    list.forEach((o, i) => {
+      const b = el("button", `opt${i === picked ? " on" : ""}`, o);
+      b.type = "button";
+      b.addEventListener("click", (e) => { e.preventDefault(); show(b); onPick(o); });
+      row.append(b);
+    });
+    const other = el("button", "opt", "Other");
+    other.type = "button";
+    other.addEventListener("click", (e) => {
+      e.preventDefault();
+      const input = el("input");
+      input.placeholder = "Type your answer";
+      input.addEventListener("input", () => onPick(input.value.trim() || list[picked]));
+      show(null);
+      other.replaceWith(input);
+      input.focus();
+      reportControl();
+    });
+    row.append(other);
+    return row;
+  }
+
+  function openCard(m) {
+    if (!display.main) return;
+    hush();
+    unring();
+    clearInterval(cardTimer);
+    cardAt = performance.now();
+    director.gate(true);
+    body.classList.add("carding");
+    $("sticker").classList.remove("on");
+    $("cardChange").classList.remove("on");
+    $("cardClock").textContent = "";
+    $("barText").classList.remove("dots");
+    const box = $("cardBody"), foot = $("cardFoot");
+    box.textContent = "";
+    foot.textContent = "";
+    if (m.kind === "questions") {
+      const qs = m.questions || [];
+      const answers = qs.map((q) => q.options[q.best] || q.options[0]);
+      $("cardKind").textContent = "Before I start";
+      $("cardTitle").textContent = COUNT[qs.length] || "A few quick questions";
+      qs.forEach((q, i) => {
+        const row = el("div", "card-q");
+        row.append(el("b", "", q.question), options(q.options, q.best, (a) => { answers[i] = a; }));
+        box.append(row);
+      });
+      const go = () => reply({ answers }, answers.join(", "));
+      card = { go, off: () => reply({ cancel: true }) };
+      foot.append(button("Next", "", go), el("span", "", "Return goes on. Esc calls it off."));
+      caption("A few questions first");
+    } else if (m.kind === "goal") {
+      $("cardKind").textContent = m.again ? "The goal has changed" : "Here is the goal";
+      $("cardTitle").textContent = m.title || "";
+      const done = el("div", "card-q");
+      const list = el("ul", "card-list");
+      for (const w of m.done_when || []) list.append(el("li", "", w));
+      done.append(el("span", "card-label", "Done when"), list);
+      box.append(done);
+      if ((m.off_limits || []).length) {
+        const off = el("div", "card-off");
+        off.append(el("b", "", "Off limits  "), document.createTextNode(m.off_limits.join(". ") + "."));
+        box.append(off);
+      }
+      if (m.minutes) $("cardClock").textContent = `About ${m.minutes} min`;
+      const input = $("cardChangeInput");
+      input.value = "";
+      const change = () => { $("cardChange").classList.add("on"); input.focus(); reportControl(); };
+      card = {
+        go: () => {
+          const text = input.value.trim();
+          if ($("cardChange").classList.contains("on") && text) reply({ change: text }, text);
+          else reply({ agree: true }, "Agreed");
+        },
+        off: () => {
+          if ($("cardChange").classList.contains("on")) {
+            $("cardChange").classList.remove("on");
+            input.value = "";
+            input.blur();
+            reportControl();
+          } else reply({ cancel: true });
+        },
+      };
+      foot.append(
+        button(m.again ? "Agree and carry on" : "Agree and start", "", () => reply({ agree: true }, "Agreed")),
+        button("Change it", "line", change),
+        el("span", "", m.again ? "Esc keeps the first goal." : "Return agrees. Esc calls it off."));
+      caption("Waiting for you to agree");
+    } else {
+      $("cardKind").textContent = "One small thing";
+      $("cardTitle").textContent = m.question || "";
+      const opts = m.options || [], safe = opts[m.safe] || "";
+      const pick = (i) => reply({ pick: i }, opts[i]);
+      card = { keys: opts.length, pick, go: () => {}, off: () => reply({ pick: m.safe }, safe) };
+      opts.forEach((o, i) => foot.append(button(o, "line", () => pick(i))));
+      let left = m.seconds || 60;
+      const hint = el("span");
+      const count = () => {
+        $("cardClock").textContent = `${Math.floor(left / 60)}:${String(left % 60).padStart(2, "0")}`;
+        hint.textContent = `No answer means: ${safe}`;
+        left = Math.max(0, left - 1);
+      };
+      count();
+      cardTimer = setInterval(count, 1000);
+      foot.append(hint);
+      caption("Waiting for your answer");
+    }
+    reportControl();
+  }
+
+  function closeCard() {
+    card = null;
+    clearInterval(cardTimer);
+    if (!body.classList.contains("carding")) return;
+    body.classList.remove("carding");
+    if (document.activeElement) document.activeElement.blur();
+    director.gate(false);
+    stepCaption = "Thinking";
+    $("barText").classList.add("dots");
+    caption(stepCaption);
+    renderTrail();
+  }
+
+  document.addEventListener("keydown", (e) => {
+    if (!card || !body.classList.contains("carding") || e.isComposing) return;
+    // A key meant for the app that was in front a moment ago answers nothing.
+    if (performance.now() - cardAt < 700) { e.preventDefault(); e.stopPropagation(); return; }
+    if (e.key === "Enter" && !(document.activeElement && document.activeElement.classList.contains("cbtn"))) { e.preventDefault(); card.go(); }
+    else if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); card.off(); }
+    else if (card.pick && /^[1-9]$/.test(e.key) && +e.key <= card.keys) { e.preventDefault(); card.pick(+e.key - 1); }
+  });
+
+  // ---- the audit: what was agreed, checked, with proof ----
+
+  /** The person said the outcome is not right: what they type next says why. */
+  let fixing = false;
+
+  function renderReport(r) {
+    const box = $("report");
+    box.textContent = "";
+    box.classList.toggle("on", !!r);
+    fixing = false;
+    if (!r) return;
+    box.append(el("div", "card-title", r.headline));
+    const checks = el("div", "checks");
+    for (const c of r.checks || []) {
+      const row = el("div", `check ${c.met}`);
+      row.append(el("i", "", c.met === "yes" ? "✓" : c.met === "no" ? "!" : "?"), el("b", "", c.want), el("span", "", c.proof));
+      checks.append(row);
+    }
+    box.append(checks);
+    if ((r.for_you || []).length) {
+      const mine = el("div", "for-you");
+      mine.append(el("b", "", r.for_you.length === 1 ? "One thing for you" : `${r.for_you.length} things for you`));
+      for (const f of r.for_you) mine.append(el("div", "", f));
+      box.append(mine);
+    }
+    const foot = el("div", "card-foot");
+    const leave = () => post({ t: "cancel" });
+    if ((r.checks || []).some((c) => c.met === "no")) {
+      foot.append(button("Finish the rest", "", () => submitTask("Finish what is not done yet.")), button("Leave it there", "line", leave));
+    } else {
+      foot.append(
+        button("Looks right", "", leave),
+        button("Not right", "line", () => { fixing = true; askInput.placeholder = "What is not right?"; askInput.focus(); }));
+    }
+    foot.append(
+      el("span", "", r.checked ? "Checked twice: by Waldo, then by a second reader." : "The second check could not run. Please look it over."));
+    box.append(foot);
+  }
+
+  // ---- history and workflows: a panel above the box ----
+
+  let library = { history: [], workflows: [] };
+  let libOpen = false, libTab = "workflows", savingTask = "", noticeTimer = 0;
+
+  function ago(secs) {
+    const d = Math.max(0, Math.floor(Date.now() / 1000) - (secs || 0));
+    if (d < 60) return "just now";
+    if (d < 3600) return `${Math.floor(d / 60)}m ago`;
+    if (d < 86400) return `${Math.floor(d / 3600)}h ago`;
+    if (d < 86400 * 7) return `${Math.floor(d / 86400)}d ago`;
+    return new Date(secs * 1000).toLocaleDateString();
+  }
+
+  function took(ms) {
+    const s = Math.round((ms || 0) / 1000);
+    return s < 60 ? `${s}s` : `${Math.floor(s / 60)}m ${String(s % 60).padStart(2, "0")}s`;
+  }
+
+  /** A workflow's name from its task: the first few words. */
+  function nameFrom(task) {
+    const words = (task || "").trim().split(/\s+/).filter(Boolean);
+    const name = words.slice(0, 6).join(" ") + (words.length > 6 ? "..." : "");
+    return name ? name.charAt(0).toUpperCase() + name.slice(1) : "Workflow";
+  }
+
+  function notice(text) {
+    const n = $("libNotice");
+    n.textContent = text || "";
+    n.classList.toggle("on", !!text);
+    clearTimeout(noticeTimer);
+    if (text) noticeTimer = setTimeout(() => { n.classList.remove("on"); reportControl(); }, 5200);
+    reportControl();
+  }
+
+  function setLibraryOpen(open, tab) {
+    libOpen = !!open;
+    if (tab) libTab = tab;
+    $("library").classList.toggle("on", libOpen);
+    $("askLib").classList.toggle("open", libOpen);
+    if (libOpen) {
+      setPickerOpen(false);
+      renderLibrary();
+    } else {
+      endSave();
+    }
+    reportControl();
+  }
+
+  function startSave(task, name) {
+    savingTask = (task || "").trim();
+    if (!savingTask) return;
+    if (!libOpen) setLibraryOpen(true, "workflows");
+    $("libName").classList.add("on");
+    const input = $("libNameInput");
+    input.value = name || nameFrom(savingTask);
+    input.focus();
+    input.select();
+    reportControl();
+  }
+
+  function endSave() {
+    savingTask = "";
+    $("libName").classList.remove("on");
+    reportControl();
+  }
+
+  function finishSave() {
+    const name = $("libNameInput").value.trim() || nameFrom(savingTask);
+    if (savingTask) post({ t: "library", do: "save", name, task: savingTask });
+    endSave();
+    libTab = "workflows";
+    renderLibrary();
+    askInput.focus();
+  }
+
+  function act2(label, cls, fn) {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = `lib-btn ${cls || ""}`;
+    b.textContent = label;
+    b.addEventListener("click", (e) => { e.preventDefault(); e.stopPropagation(); fn(); });
+    return b;
+  }
+
+  function libRow(dotClass, title, sub, acts, onPick) {
+    const row = document.createElement("div");
+    row.className = "lib-row";
+    const dot = document.createElement("i");
+    dot.className = `lib-dot ${dotClass}`;
+    const main = document.createElement("div");
+    main.className = "lib-main";
+    const t = document.createElement("span");
+    t.className = "lib-title";
+    t.textContent = title;
+    const s2 = document.createElement("span");
+    s2.className = "lib-sub";
+    s2.textContent = sub;
+    main.append(t, s2);
+    const box = document.createElement("div");
+    box.className = "lib-acts";
+    box.append(...acts);
+    row.append(dot, main, box);
+    row.addEventListener("click", (e) => { e.preventDefault(); onPick(); });
+    return row;
+  }
+
+  function fillInput(task) {
+    askInput.value = task;
+    askInput.focus();
+    askInput.setSelectionRange(task.length, task.length);
+    renderLibrary();
+  }
+
+  function renderLibrary() {
+    const flows = library.workflows || [], hist = library.history || [];
+    $("libCountFlows").textContent = flows.length ? String(flows.length) : "";
+    $("libCountHist").textContent = hist.length ? String(hist.length) : "";
+    for (const b of document.querySelectorAll(".lib-tab")) b.classList.toggle("active", b.dataset.tab === libTab);
+    const typed = askInput.value.trim();
+    $("libSave").hidden = !typed;
+    const list = $("libList");
+    list.textContent = "";
+    if (libTab === "workflows") {
+      if (!flows.length) {
+        const e = document.createElement("div");
+        e.className = "lib-empty";
+        e.textContent = "No workflows yet. Type a task and press ⌘S, or save one from History.";
+        list.appendChild(e);
+      }
+      for (const w of flows) {
+        const runs = w.runs ? (w.runs === 1 ? "1 run" : `${w.runs} runs`) : "never run";
+        list.appendChild(libRow("flow", w.name, `${w.task} · ${runs}`, [
+          act2("Run", "go", () => submitTask(w.task)),
+          act2("×", "x", () => post({ t: "library", do: "delete", name: w.name })),
+        ], () => fillInput(w.task)));
+      }
+    } else {
+      if (!hist.length) {
+        const e = document.createElement("div");
+        e.className = "lib-empty";
+        e.textContent = "No tasks yet. Every task you give Waldo lands here.";
+        list.appendChild(e);
+      }
+      for (const h of hist) {
+        const how = h.stopped ? "stopped" : h.ok ? "" : "failed";
+        const bits = [ago(h.started), took(h.ms)];
+        if (h.steps) bits.push(h.steps === 1 ? "1 step" : `${h.steps} steps`);
+        if (h.steers) bits.push(h.steers === 1 ? "steered once" : `steered ${h.steers}x`);
+        if (h.via) bits.push(h.via);
+        if (how) bits.push(how);
+        list.appendChild(libRow(how, h.task, bits.join(" · "), [
+          act2("Run", "go", () => submitTask(h.task)),
+          act2("Save", "", () => startSave(h.again || h.task, nameFrom(h.task))),
+          act2("Transcript", "", () => post({ t: "library", do: "export", id: h.id })),
+        ], () => fillInput(h.task)));
+      }
+    }
+    reportControl();
+  }
+
+  function libraryMsg(m) {
+    library = { history: Array.isArray(m.history) ? m.history : [], workflows: Array.isArray(m.workflows) ? m.workflows : [] };
+    if (m.notice) notice(m.notice);
+    renderLibrary();
+    renderAnswerActs();
+  }
+
+  /** The answer card offers the task it answers: save it, or keep a transcript. */
+  let answerShown = false;
+  function renderAnswerActs() {
+    const last = (library.history || [])[0];
+    $("ansSave").hidden = !(answerShown && last);
+    $("ansExport").hidden = !(answerShown && last);
+  }
+
+  for (const b of document.querySelectorAll(".lib-tab")) {
+    b.addEventListener("click", (e) => { e.preventDefault(); libTab = b.dataset.tab; renderLibrary(); askInput.focus(); });
+  }
+  $("libSave").addEventListener("click", (e) => { e.preventDefault(); startSave(askInput.value); });
+  $("libNameOk").addEventListener("click", (e) => { e.preventDefault(); finishSave(); });
+  $("libNameCancel").addEventListener("click", (e) => { e.preventDefault(); endSave(); askInput.focus(); });
+  $("libNameInput").addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && !e.isComposing) { e.preventDefault(); finishSave(); }
+    else if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); endSave(); askInput.focus(); }
+  });
+  $("askLib").addEventListener("click", (e) => {
+    e.preventDefault();
+    setLibraryOpen(!libOpen, libOpen ? null : ((library.workflows || []).length ? "workflows" : "history"));
+    if (!savingTask) askInput.focus();
+  });
+  $("ansSave").addEventListener("click", (e) => {
+    e.preventDefault();
+    const last = (library.history || [])[0];
+    if (last) startSave(last.again || last.task, nameFrom(last.task));
+  });
+  $("ansExport").addEventListener("click", (e) => {
+    e.preventDefault();
+    const last = (library.history || [])[0];
+    if (last) {
+      if (!libOpen) setLibraryOpen(true, "history");
+      post({ t: "library", do: "export", id: last.id });
+    }
+  });
+
+  // ---- ask: the persistent bar in input mode, with the answer above it ----
+
+  const askInput = document.getElementById("askInput");
+  const THINK_LABELS = { off: "Off", low: "Low", medium: "Med", high: "High", xhigh: "Extra" };
+  const DEFAULT_THINK_LEVELS = ["off", "low", "medium", "high"];
+  let pickerProviders = [];
+  let activeAgentId = "gemini";
+  let pickerOpen = false;
+
+  function levelsForModel(p, modelId) {
+    if (!p) return [];
+    const target = (modelId || p.model || "").toLowerCase();
+    const spec = (p.models || []).find((m) => (m.id || "").toLowerCase() === target);
+    if (spec && Array.isArray(spec.thinkingLevels)) return spec.thinkingLevels;
+    if (Array.isArray(p.thinkingLevels)) return p.thinkingLevels;
+    return DEFAULT_THINK_LEVELS;
+  }
+
+  function thinkBadgeLabel(id) {
+    const low = (id || "").toLowerCase();
+    return THINK_LABELS[low] || (low ? low.charAt(0).toUpperCase() + low.slice(1) : "");
+  }
+
+  function setPickerOpen(open) {
+    pickerOpen = !!open;
+    if (pickerOpen && libOpen) setLibraryOpen(false);
+    $("modelPicker").classList.toggle("on", pickerOpen);
+    $("askModel").classList.toggle("open", pickerOpen);
+    if (pickerOpen) renderPicker();
+    reportControl();
+  }
+
+  function updateAskBadge() {
+    const p = pickerProviders.find((x) => x.id === activeAgentId) || pickerProviders[0];
+    if (!p) return;
+    const mSpec = (p.models || []).find((m) => m.id.toLowerCase() === (p.model || "").toLowerCase());
+    const shortName = (mSpec && mSpec.short) || p.modelShort || p.model || "";
+    $("askVia").textContent = shortName ? `${p.brand} · ${shortName}` : p.brand;
+    const levels = levelsForModel(p, p.model);
+    const th = (p.thinking || "off").toLowerCase();
+    const thEl = $("askThink");
+    if (levels.length > 0 && th && th !== "off") {
+      thEl.textContent = thinkBadgeLabel(th);
+      thEl.classList.add("on");
+    } else {
+      thEl.textContent = "";
+      thEl.classList.remove("on");
+    }
+  }
+
+  // What its own command said comes first. The general hint is the fallback.
+  const pickerHint = (ai) => (ai && (ai.readyError || (!ai.ready && ai.hint))) || "";
+
+  function renderPicker() {
+    const provBox = $("pickerProviders");
+    provBox.textContent = "";
+    for (const p of pickerProviders) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = `picker-prov${p.id === activeAgentId ? " active" : ""}${p.ready ? " ready" : " unready"}`;
+      const dot = document.createElement("i");
+      dot.className = "picker-prov-dot";
+      const lbl = document.createElement("span");
+      lbl.textContent = p.brand;
+      btn.append(dot, lbl);
+      btn.addEventListener("click", (e) => {
+        e.preventDefault();
+        activeAgentId = p.id;
+        if (p.ready) {
+          post({ t: "pick", agent: p.id, model: p.model, modelShort: p.modelShort, thinking: p.thinking });
+        }
+        updateAskBadge();
+        renderPicker();
+        askInput.focus();
+      });
+      provBox.appendChild(btn);
+    }
+
+    const cur = pickerProviders.find((x) => x.id === activeAgentId) || pickerProviders[0];
+    const thinkBox = $("pickerThinking");
+    const thinkSeg = $("pickerThinkSeg");
+    thinkSeg.textContent = "";
+    const levels = levelsForModel(cur, cur && cur.model);
+    const curThink = ((cur && cur.thinking) || "off").toLowerCase();
+    if (levels.length > 0) {
+      thinkBox.style.display = "inline-flex";
+      for (const lvId of levels) {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = `picker-think-btn${curThink === lvId.toLowerCase() ? " active" : ""}`;
+        btn.textContent = thinkBadgeLabel(lvId);
+        btn.addEventListener("click", (e) => {
+          e.preventDefault();
+          if (!cur) return;
+          cur.thinking = lvId;
+          post({ t: "pick", agent: cur.id, model: cur.model, modelShort: cur.modelShort, thinking: cur.thinking });
+          updateAskBadge();
+          renderPicker();
+          askInput.focus();
+        });
+        thinkSeg.appendChild(btn);
+      }
+    } else {
+      thinkBox.style.display = "none";
+    }
+
+    const modelsBox = $("pickerModels");
+    modelsBox.textContent = "";
+    const models = cur ? [...(cur.models || [])] : [];
+    if (cur && cur.model && !models.some((m) => m.id.toLowerCase() === cur.model.toLowerCase())) {
+      models.unshift({ id: cur.model, short: cur.modelShort || cur.model, note: "Custom model" });
+    }
+    for (const m of models) {
+      const isSelected = cur && (cur.model || "").toLowerCase() === m.id.toLowerCase();
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = `picker-model${isSelected ? " active" : ""}`;
+      const nameEl = document.createElement("span");
+      nameEl.className = "pm-name";
+      nameEl.textContent = m.short || m.label || m.id;
+      const noteEl = document.createElement("span");
+      noteEl.className = "pm-note";
+      noteEl.textContent = m.note || m.id;
+      btn.append(nameEl, noteEl);
+      btn.addEventListener("click", (e) => {
+        e.preventDefault();
+        if (!cur) return;
+        cur.model = m.id;
+        cur.modelShort = m.short || m.label || m.id;
+        const mLevels = levelsForModel(cur, m.id);
+        if (mLevels.length > 0 && !mLevels.some((l) => l.toLowerCase() === (cur.thinking || "").toLowerCase())) {
+          cur.thinking = mLevels[0];
+        }
+        post({ t: "pick", agent: cur.id, model: cur.model, modelShort: cur.modelShort, thinking: cur.thinking });
+        updateAskBadge();
+        renderPicker();
+        askInput.focus();
+      });
+      modelsBox.appendChild(btn);
+    }
+
+    const hintEl = $("pickerHint");
+    const hint = pickerHint(cur);
+    hintEl.textContent = hint;
+    hintEl.classList.toggle("on", !!hint);
+    reportControl();
+  }
+
+  function picked(m) {
+    if (m.agent && pickerProviders.some((p) => p.id === m.agent)) {
+      activeAgentId = m.agent;
+    }
+    if (m.prefs && typeof m.prefs === "object") {
+      for (const p of pickerProviders) {
+        const pref = m.prefs[p.id];
+        if (pref && typeof pref === "object") {
+          if (typeof pref.model === "string" && pref.model) {
+            p.model = pref.model;
+            const spec = (p.models || []).find((x) => x.id.toLowerCase() === pref.model.toLowerCase());
+            p.modelShort = (spec && spec.short) || pref.model;
+          }
+          if (typeof pref.thinking === "string" && pref.thinking) {
+            p.thinking = pref.thinking;
+          }
+        }
+      }
+    }
+    updateAskBadge();
+    if (pickerOpen) renderPicker();
+  }
+
+  function waveBarGlove() {
+    barActor.once();
+  }
+
+  function ask(m) {
+    hush();
+    clearTimeout(restTimer);
+    clearInterval(clockTimer);
+    unring();
+    director.end();
+    finishActiveSteps();
+    body.classList.remove("on", "watch", "gate", "paused", "stopped", "steering", "carding");
+    card = null;
+    clearInterval(cardTimer);
+    body.classList.add("asking");
+    $("sticker").classList.remove("on");
+    $("trail").classList.remove("on");
+    $("ctlLabel").textContent = "Pause";
+    setPickerOpen(false);
+    runActive = false;
+    stepCaption = "";
+
+    const answer = (m.answer || "").trim();
+    const ansEl = $("answer");
+    ansEl.classList.toggle("on", !!answer);
+    answerShown = !!answer;
+    endSave();
+    if (m.library) libraryMsg(m.library);
+    else renderAnswerActs();
+    setLibraryOpen(!!m.openLibrary, m.openLibrary ? ((library.workflows || []).length ? "workflows" : "history") : null);
+    renderReport(m.report || null);
+    $("answerText").textContent = m.report ? "" : answer;
+    $("answerText").style.display = m.report ? "none" : "";
+    $("pickerSpend").textContent = m.spend ? `Google, by Waldo's own count: ${m.spend}` : "";
+    const headMeta = [];
+    if (m.via) headMeta.push(`via ${m.via}`);
+    if (m.note) headMeta.push(m.note);
+    else if (stepCount > 0) headMeta.push(stepCount === 1 ? "1 step" : `${stepCount} steps`);
+    $("answerVia").textContent = headMeta.join(" · ");
+    if (answer) renderAnswerSteps();
+    else $("answerSteps").classList.remove("on");
+
+    if (typeof m.bypass === "boolean") setBypass(m.bypass, false);
+    if (Array.isArray(m.providers) && m.providers.length > 0) {
+      pickerProviders = m.providers;
+      if (m.agent && pickerProviders.some((p) => p.id === m.agent)) {
+        activeAgentId = m.agent;
+      } else {
+        const firstReady = pickerProviders.find((p) => p.ready);
+        activeAgentId = firstReady ? firstReady.id : pickerProviders[0].id;
+      }
+      updateAskBadge();
+    } else {
+      plan(m.plan);
+    }
+    askInput.placeholder = answer ? "Ask a follow-up" : "What should Waldo do?";
+    if (m.maxHeight) document.documentElement.style.setProperty("--ask-max", `${m.maxHeight}px`);
+    waveBarGlove();
+    askInput.focus();
+    requestAnimationFrame(() => {
+      askInput.focus();
+      reportControl();
+    });
+  }
+
+  /** Compact fallback when only a plan string is passed. */
+  function plan(name) {
+    if (!name) { $("askVia").textContent = ""; $("askThink").classList.remove("on"); return; }
+    const parts = name.split(" · ");
+    if (parts.length >= 3) {
+      $("askVia").textContent = `${parts[0]} · ${parts[1]}`;
+      const th = parts[2].toLowerCase();
+      $("askThink").textContent = th === "medium" ? "Med" : parts[2];
+      $("askThink").classList.add("on");
+    } else {
+      $("askVia").textContent = name;
+      $("askThink").classList.remove("on");
+    }
+  }
+
+  $("askModel").addEventListener("click", (e) => {
+    e.preventDefault();
+    if (pickerProviders.length > 0) {
+      setPickerOpen(!pickerOpen);
+    }
+    askInput.focus();
+  });
+
+  $("askBypass").addEventListener("click", (e) => {
+    e.preventDefault();
+    post({ t: "bypass" });
+    askInput.focus();
+  });
+
+  /** A task goes to Waldo: typed, or picked from the history or a workflow. */
+  function submitTask(text) {
+    text = (text || "").trim();
+    if (!text) return;
+    if (fixing) text = `Not right: ${text}`;
+    fixing = false;
+    setPickerOpen(false);
+    setLibraryOpen(false);
+    askInput.value = "";
+    askInput.blur();
+    stepCount = 0;
+    stepsLog = [];
+    runAgent = "";
+    beginRun(text, "");
+    post({ t: "submit", text });
+  }
+
+  askInput.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && !e.isComposing) {
+      e.preventDefault();
+      submitTask(askInput.value);
+    }
+  });
+  askInput.addEventListener("input", () => { if (libOpen) renderLibrary(); });
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && body.classList.contains("steering") && !body.classList.contains("asking")) {
+      e.preventDefault();
+      post({ t: "steer-cancel" });
+      return;
+    }
+    if (e.key === "Escape" && body.classList.contains("asking")) {
+      if (savingTask) {
+        e.preventDefault();
+        endSave();
+        askInput.focus();
+      } else if (libOpen) {
+        e.preventDefault();
+        setLibraryOpen(false);
+        askInput.focus();
+      } else if (pickerOpen) {
+        e.preventDefault();
+        setPickerOpen(false);
+        askInput.focus();
+      } else {
+        post({ t: "cancel" });
+      }
+    }
+    if ((e.metaKey || e.ctrlKey) && !e.altKey && body.classList.contains("asking")) {
+      const k = e.key.toLowerCase();
+      if (k === "b") {
+        e.preventDefault();
+        post({ t: "bypass" });
+      } else if (k === "m" && pickerProviders.length > 0) {
+        e.preventDefault();
+        setPickerOpen(!pickerOpen);
+      } else if (k === "y") {
+        e.preventDefault();
+        setLibraryOpen(!libOpen, libOpen ? null : ((library.workflows || []).length ? "workflows" : "history"));
+        if (!savingTask) askInput.focus();
+      } else if (k === "s") {
+        e.preventDefault();
+        const typed = askInput.value.trim();
+        const last = (library.history || [])[0];
+        if (typed) startSave(typed);
+        else if (answerShown && last) startSave(last.again || last.task, nameFrom(last.task));
+      }
+    }
+  });
+
+  function handle(m) {
+    switch (m && m.t) {
+      case "ask": ask(m); break;
+      case "run": setPickerOpen(false); beginRun(m.task || "", m.agent || "", m.bypass, !!m.driver); break;
+      case "step": step(m); break;
+      case "plan": plan(m.plan); break;
+      case "picked": picked(m); break;
+      case "focus": askInput.focus(); break;
+      case "say": sayIt(m.text || ""); break;
+      case "screen":
+        display = m;
+        if (m.initial !== false) here = !!m.main;
+        body.classList.toggle("not-main", !m.main);
+        if (typeof m.dockBottom === "number") {
+          document.documentElement.style.setProperty("--dock-bottom", `${m.dockBottom}px`);
+        }
+        if (typeof m.maxHeight === "number" && m.maxHeight > 0) {
+          document.documentElement.style.setProperty("--ask-max", `${m.maxHeight}px`);
+        }
+        hand.sc = clamp(m.w / 1800, .74, .98);
+        reportControl();
+        break;
+      case "shutter": shutter(m); break;
+      case "show": show(m); break;
+      case "act": act(m); break;
+      case "result": result(m); break;
+      case "gate": gate(!!m.on); break;
+      case "blocked": blocked(); break;
+      case "cursor": cursor(m); break;
+      case "panic": panic(m); break;
+      case "stopped": stopped(); break;
+      case "state": state(m); break;
+      case "steer-open": steerOpen(); break;
+      case "steer-close": steerClose(m); break;
+      case "card": openCard(m); break;
+      case "card-close": closeCard(); break;
+      case "library": libraryMsg(m); break;
+      case "end": end(); break;
+      case "touch": touch(m); break;
+      case "idle": idle(); break;
+    }
+  }
+
+  window.waldo = { handle };
+  W.draw();
+  post({ t: "ready" });
+})();
+</script>
+</body>
+</html>

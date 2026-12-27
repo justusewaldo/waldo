@@ -3,7 +3,7 @@
 
 use serde_json::json;
 use std::process::ExitCode;
-use waldo_core::tools::{self, ContractMode};
+use waldo_runtime::tools::{self, ContractMode};
 
 /// Formats the schema output from CLI flags (`--compact`, `--json`, `--screen-only`, `--hybrid`).
 pub fn render(args: &[String]) -> Result<String, String> {
@@ -31,7 +31,10 @@ pub fn render(args: &[String]) -> Result<String, String> {
                 ContractMode::Hybrid => "hybrid",
                 ContractMode::ScreenOnly => "screen-only",
             },
-            "instructions": tools::instructions(mode),
+            "instructions": match mode {
+                ContractMode::Hybrid => tools::contract(mode).to_string(),
+                ContractMode::ScreenOnly => tools::instructions(),
+            },
             "tools": tools::list(),
         });
         serde_json::to_string_pretty(&payload).map_err(|e| format!("{e}"))

@@ -6,12 +6,13 @@ edition.workspace = true
 license.workspace = true
 repository.workspace = true
 homepage.workspace = true
-# Built from this repository with `make install`. It is not published.
+# Older than Waldo.app, and not part of it. `make bar` builds and opens it. It
+# is not published.
 publish = false
 
 [dependencies]
 serde_json.workspace = true
-waldo-core.workspace = true
+waldo-runtime.workspace = true
 
 # The bar is a native macOS window. On other systems it builds as a stub.
 [target.'cfg(target_os = "macos")'.dependencies]

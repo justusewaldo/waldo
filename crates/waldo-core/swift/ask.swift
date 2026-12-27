@@ -61,6 +61,8 @@ final class Controller: NSObject {
     let note = NSTextField(labelWithString: "")
 
     func tick() {
+        // Waldo is gone, so nobody waits for this answer: it counts as no.
+        if getppid() == 1 { exit(0) }
         countdown.stringValue = "No answer in \(remaining) seconds counts as no."
         if remaining <= 0 { exit(0) }
         remaining -= 1

@@ -5924,7 +5924,7 @@ dependencies = [
  "futures",
  "gpui",
  "serde_json",
- "waldo-core",
+ "waldo-runtime",
 ]
 
 [[package]]
@@ -5940,6 +5940,16 @@ name = "waldo-mcp"
 version = "1.0.0"
 dependencies = [
  "base64",
+ "serde_json",
+ "waldo-runtime",
+]
+
+[[package]]
+name = "waldo-runtime"
+version = "1.0.0"
+dependencies = [
+ "base64",
+ "serde",
  "serde_json",
  "waldo-core",
 ]

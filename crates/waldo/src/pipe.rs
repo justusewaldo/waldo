@@ -18,7 +18,7 @@ use base64::Engine;
 use serde_json::{json, Value};
 use std::io::{self, BufRead, Write};
 use std::process::ExitCode;
-use waldo_core::exec::{Executor, Output};
+use waldo_runtime::exec::{Executor, Output};
 
 fn format_reply(id: Option<Value>, out: Output) -> Value {
     let mut obj = serde_json::Map::new();
