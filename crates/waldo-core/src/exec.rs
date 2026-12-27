@@ -50,6 +50,18 @@ fn in_right_edge(x: f64, y: f64) -> bool {
     false
 }
 
+/// The last look at Stop and Pause, on the line right before an act. A wait, a
+/// question, or a slow app can come between the first look and the act. `done`
+/// says what this call has done so far.
+fn may_act(hooks: &mut dyn Hooks, done: &str) -> Result<(), String> {
+    // A stop is in place before it clears a pause, so it is read last.
+    let paused = hooks.check_interrupt(done);
+    if state::stopped() {
+        return Err(stopped_after(done));
+    }
+    paused.map_or(Ok(()), Err)
+}
+
 /// The stop switch was thrown in the middle of typing.
 fn stopped_after(done: &str) -> String {
     format!(
@@ -361,6 +373,10 @@ impl Executor {
         self.hooks.before_action(&hint)?;
         self.aimed = true;
         Ok(())
+    }
+
+    fn may_act(&mut self, done: &str) -> Result<(), String> {
+        may_act(self.hooks.as_mut(), done)
     }
 
     /// Runs one tool and writes one line to the audit log.
@@ -1299,8 +1315,11 @@ impl Executor {
                 // act passed a hard stop: that is never done twice.
                 let plain = button == Button::Left && count == 1 && flags == 0 && !force_mouse;
                 let mut fallback = "";
+                let mut so_far = "0 clicks";
                 if plain && el.actions().iter().any(|a| a == "AXPress") {
                     let before = self.digest(&app, Some(&el));
+                    self.may_act(so_far)?;
+                    so_far = "one press that was not seen to work";
                     if el.perform(&t, "AXPress").is_ok() {
                         if self.changed(&app, Some(&el), before) {
                             let dom = self.domain_for(&app);
@@ -1340,6 +1359,7 @@ impl Executor {
                     return Err(gate::IT_MOVED.into());
                 }
                 self.still_there(&act, x, y, button)?;
+                self.may_act(so_far)?;
                 input::click(&t, x, y, button, count, flags);
                 let note = self.change_note(&app, Some(&el), before);
                 if note.starts_with("Verified") {
@@ -1395,9 +1415,12 @@ impl Executor {
                 // the fallback, never after a hard stop.
                 let plain = button == Button::Left && count == 1 && flags == 0 && !force_mouse;
                 let mut fallback = "";
+                let mut so_far = "0 clicks";
                 if plain {
                     if let Some(ctl) = hit.as_ref().and_then(ax::pressable) {
                         let before = self.digest(&app, Some(&ctl));
+                        self.may_act(so_far)?;
+                        so_far = "one press that was not seen to work";
                         if ctl.perform(&t, "AXPress").is_ok() {
                             if self.changed(&app, Some(&ctl), before) {
                                 return done(format!(
@@ -1417,6 +1440,7 @@ impl Executor {
                 }
                 let before = self.digest(&app, hit.as_ref());
                 self.still_there(&act, x, y, button)?;
+                self.may_act(so_far)?;
                 input::click(&t, x, y, button, count, flags);
                 let note = self.change_note(&app, hit.as_ref(), before);
                 done(format!("{fallback}Clicked {what} in {} with the mouse. {note}", app.name))
@@ -1495,6 +1519,7 @@ impl Executor {
             let under = there.as_ref().and_then(|h| h.pid()).and_then(apps::resolve).unwrap_or_else(|| app.clone());
             let now = self.focus_act(&under, there.as_ref());
             gate::still_holds(self.policy.as_ref().map_err(|e| e.clone())?, &act, &now)?;
+            self.may_act("0 characters")?;
             input::click(&ft, x, y, Button::Left, 1, 0);
             sleep(Duration::from_millis(80));
             point_app = Some(app);
@@ -1569,6 +1594,8 @@ impl Executor {
             }
             self.bring_front(&ft, &app)?;
             let policy = self.policy.as_ref().map_err(|e| e.clone())?;
+            let hooks = self.hooks.as_mut();
+            let mut halted = None;
             let ways: Vec<Way> = vec![
                 ("accessibility focus", Duration::from_millis(250), Box::new(|| el.set_flag(&ft, "AXFocused", true))),
                 (
@@ -1580,12 +1607,17 @@ impl Executor {
                         let mut now = act.clone();
                         now.labels.extend(Element::at_point(x, y).as_ref().map(pressed_labels).unwrap_or_default());
                         gate::still_holds(policy, &act, &now)?;
+                        may_act(hooks, "0 characters").inspect_err(|e| halted = Some(e.clone()))?;
                         input::click(&ft, x, y, Button::Left, 1, 0);
                         Ok(())
                     }),
                 ),
             ];
-            match verify::ladder(ways, || focus_on(el)) {
+            let focused = verify::ladder(ways, || focus_on(el));
+            if let Some(why) = halted {
+                return Err(why);
+            }
+            match focused {
                 Outcome::Done { by, .. } => focus_note = format!("Focus checked ({by}). "),
                 Outcome::NoEffect { tried } => {
                     return Err(format!(
@@ -1792,6 +1824,7 @@ impl Executor {
         }
         self.typing_goes_on(run, &format!("{} characters", run.typed))?;
         self.follow_focus(run, buf)?;
+        self.may_act(&format!("{} characters", run.typed))?;
         if run.fast && matches!(run.at.short.as_str(), "textfield" | "textarea" | "searchfield" | "combobox") {
             input::type_text_chunked(&run.t, buf);
         } else {
@@ -1810,6 +1843,7 @@ impl Executor {
         if self.asked && !focus_in(&run.front).same(&focus) {
             return Err(gate::IT_MOVED.into());
         }
+        self.may_act(done)?;
         input::press(&t, &input::parse_chord("return")?);
         Ok(())
     }
@@ -1888,6 +1922,7 @@ impl Executor {
                 if apps::front_is(front.pid) != Seen::Yes(()) {
                     return Err(format!("The focus left {} after {pressed} key presses. The rest were not sent.", front.name));
                 }
+                self.may_act(&format!("{pressed} key presses"))?;
                 input::press(&t, chord);
                 pressed += 1;
                 sleep(Duration::from_millis(45));
@@ -1989,6 +2024,7 @@ impl Executor {
         if let Target::Node { .. } = from {
             self.bring_front(&t, &app)?;
         }
+        self.may_act("0 drags")?;
         input::drag(&t, a, z);
         let (ax1, ay1) = self.view.to_image(a.0, a.1);
         let (ax2, ay2) = self.view.to_image(z.0, z.1);
@@ -2911,6 +2947,56 @@ mod chain_and_hooks_tests {
         assert!(out.is_error && out.text.contains("at least one condition"));
         let out = exec.call("wait", &json!({ "front": true }));
         assert!(out.is_error && out.text.contains("also needs app"));
+        let _ = std::fs::remove_dir_all(&home);
+    }
+}
+
+/// Posting real input is not allowed in a test, so these read this file: the
+/// look at Stop and Pause has to be on the line right before each act.
+#[cfg(test)]
+mod last_look_tests {
+    /// The acts called `call` with no look on the line before, and how many
+    /// there are in all.
+    fn unchecked(call: &str) -> (Vec<&'static str>, usize) {
+        let all = include_str!("exec.rs").split("#[cfg(test)]\nmod chain_and_hooks_tests").next().unwrap();
+        let code: Vec<&str> = all.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with("//")).collect();
+        let at: Vec<usize> = (0..code.len()).filter(|&i| code[i].contains(call)).collect();
+        (at.iter().filter(|&&i| !code[i - 1].contains("may_act(")).map(|&i| code[i]).collect(), at.len())
+    }
+
+    #[test]
+    fn no_click_lands_after_a_stop_or_a_pause() {
+        let (bare, all) = unchecked("input::click(");
+        assert!(all >= 4 && bare.is_empty(), "no last look before {} of {all}: {bare:#?}", bare.len());
+    }
+
+    #[test]
+    fn no_drag_starts_after_a_stop_or_a_pause() {
+        let (bare, all) = unchecked("input::drag(");
+        assert!(all >= 1 && bare.is_empty(), "no last look before {} of {all}: {bare:#?}", bare.len());
+    }
+
+    struct Paused;
+    impl super::Hooks for Paused {
+        fn check_interrupt(&mut self, done: &str) -> Option<String> {
+            Some(format!("paused after {done}"))
+        }
+    }
+
+    #[test]
+    fn the_last_look_says_what_was_done() {
+        use super::{may_act, state, NoopHooks};
+        let _turn = state::TEST_HOME.lock().unwrap_or_else(|e| e.into_inner());
+        let home = std::env::temp_dir().join(format!("waldo-core-last-look-{}", std::process::id()));
+        std::env::set_var("WALDO_HOME", &home);
+        state::resume();
+        assert_eq!(may_act(&mut NoopHooks, "0 clicks"), Ok(()));
+        assert_eq!(may_act(&mut Paused, "one press"), Err("paused after one press".into()));
+        state::stop("a test");
+        for why in [may_act(&mut NoopHooks, "one press"), may_act(&mut Paused, "one press")] {
+            assert!(why.unwrap_err().starts_with("Stopped by the user after one press. The rest was not done."));
+        }
+        state::resume();
         let _ = std::fs::remove_dir_all(&home);
     }
 }
