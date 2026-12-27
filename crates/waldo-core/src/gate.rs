@@ -170,3 +170,85 @@ pub fn ask_showing(
     }
     answer
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::process::CommandExt;
+    use std::path::{Path, PathBuf};
+    use std::process::{Child, Command, Stdio};
+    use std::time::Instant;
+
+    extern "C" {
+        fn killpg(pgrp: i32, sig: i32) -> i32;
+    }
+    const SIGKILL: i32 = 9;
+
+    /// A state folder with a panel that shows nothing. It waits for a file
+    /// named `answer`, and gives up after 20 seconds.
+    fn home(name: &str) -> PathBuf {
+        let home = std::env::temp_dir().join(format!("waldo-core-gate-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&home);
+        fs::create_dir_all(&home).unwrap();
+        let panel = home.join(crate::panel::NAME);
+        fs::write(
+            &panel,
+            "#!/bin/sh\ncd \"$WALDO_HOME\"\necho $$ >> panels\nn=0\nwhile [ ! -e answer ] && [ $n -lt 400 ]; do sleep 0.05; n=$((n+1)); done\n",
+        )
+        .unwrap();
+        fs::set_permissions(&panel, fs::Permissions::from_mode(0o755)).unwrap();
+        std::env::set_var("WALDO_HOME", &home);
+        home
+    }
+
+    /// Not a test of its own. It is the other process in the tests below.
+    #[test]
+    fn asks_when_told_to() {
+        if std::env::var_os("WALDO_TEST_ASK").is_none() {
+            return;
+        }
+        // With no panel found, a real alert would show.
+        assert_eq!(helper(), Some(state::dir().join(crate::panel::NAME)));
+        ask(Gate::Money, "a test", None, Duration::from_secs(20));
+    }
+
+    /// Another process that asks, at the head of a group, as an agent is.
+    #[allow(clippy::disallowed_methods)] // this test binary again, as a second process
+    fn asker() -> Child {
+        Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "gate::tests::asks_when_told_to"])
+            .env("WALDO_TEST_ASK", "1")
+            .stdout(Stdio::null())
+            .process_group(0)
+            .spawn()
+            .unwrap()
+    }
+
+    fn panels(home: &Path) -> Vec<i32> {
+        let text = fs::read_to_string(home.join("panels")).unwrap_or_default();
+        text.lines().filter_map(|l| l.parse().ok()).collect()
+    }
+
+    fn soon(what: &str, mut holds: impl FnMut() -> bool) {
+        let start = Instant::now();
+        while !holds() {
+            assert!(start.elapsed() < Duration::from_secs(10), "{what}");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    #[test]
+    fn a_question_ends_with_the_process_that_asked() {
+        let _turn = state::TEST_HOME.lock().unwrap_or_else(|e| e.into_inner());
+        let home = home("ends");
+        let mut asker = asker();
+        soon("the panel opens", || panels(&home).len() == 1);
+        assert!(pending(), "a question in another process blocks this one");
+        // Stop, steer, and quit all end the group.
+        unsafe { killpg(asker.id() as i32, SIGKILL) };
+        asker.wait().unwrap();
+        soon("the question is gone, so nothing is pending", || !pending());
+        let _ = fs::remove_dir_all(&home);
+    }
+}
