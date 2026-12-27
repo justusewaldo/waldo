@@ -293,9 +293,9 @@ pub fn raise_appkit(_t: &Ticket, app: &AppInfo) -> Result<(), String> {
 }
 
 /// Raises an app through LaunchServices, the way `open` does.
-pub fn raise_launch_services(_t: &Ticket, app: &AppInfo) -> Result<(), String> {
+pub fn raise_launch_services(t: &Ticket, app: &AppInfo) -> Result<(), String> {
     let key = if app.bundle.is_empty() { app.name.as_str() } else { app.bundle.as_str() };
-    open(Some(key), None, false)
+    open(t, Some(key), None, false)
 }
 
 /// Hides an app through the accessibility API.
@@ -311,9 +311,18 @@ pub fn hide_appkit(_t: &Ticket, app: &AppInfo) -> Result<(), String> {
     }
 }
 
-/// Opens an app by name or bundle id, with an optional file or URL.
+/// True when macOS could run this file: its mode says so, once links are
+/// followed. A folder does not count. An app or another bundle is known by name.
+pub fn can_run(path: &str) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+}
+
+/// Opens an app by name or bundle id, with an optional file or URL. It takes a
+/// gate ticket like every other act: an address can send text out, and a file
+/// can be a program.
 #[allow(clippy::disallowed_methods)] // LaunchServices through `open`; its output is not parsed.
-pub fn open(app: Option<&str>, target: Option<&str>, background: bool) -> Result<(), String> {
+pub fn open(_t: &Ticket, app: Option<&str>, target: Option<&str>, background: bool) -> Result<(), String> {
     let mut cmd = Command::new("/usr/bin/open");
     if background {
         cmd.arg("-g");
@@ -322,6 +331,10 @@ pub fn open(app: Option<&str>, target: Option<&str>, background: bool) -> Result
         cmd.arg(if looks_like_bundle_id(a) { "-b" } else { "-a" }).arg(a);
     }
     if let Some(t) = target {
+        // `open` would read it as an option of its own.
+        if t.starts_with('-') {
+            return Err("a file or an address cannot start with a dash".into());
+        }
         cmd.arg(t);
     }
     if app.is_none() && target.is_none() {

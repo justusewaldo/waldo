@@ -758,6 +758,25 @@ pub fn form_buttons(field: &Element) -> Vec<String> {
     Vec::new()
 }
 
+/// True when an element is part of a web page, and not of the browser around it.
+pub fn in_page(el: &Element) -> bool {
+    page_url(el).is_some()
+}
+
+/// The address of the web page, or the embedded part of one, that holds an
+/// element. None outside a page.
+pub fn page_url(el: &Element) -> Option<String> {
+    let mut cur = Some(el.clone());
+    for _ in 0..60 {
+        let e = cur?;
+        if e.text("AXRole").as_deref() == Some("AXWebArea") {
+            return Some(e.text("AXURL").unwrap_or_default());
+        }
+        cur = e.element("AXParent");
+    }
+    None
+}
+
 /// True when the focus is in text the person could edit, a web page's
 /// included. Mail writes its messages in one.
 pub fn edits_text(el: &Element, short: &str) -> bool {

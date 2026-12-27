@@ -155,6 +155,28 @@ struct Typing {
     fast: bool,
 }
 
+/// The facts about an `app open`.
+fn open_act(name: Option<&str>, target: Option<&str>) -> Act {
+    let (name, target) = (name.unwrap_or(""), target.unwrap_or(""));
+    // A link on disk is judged by the file it leads to, too.
+    let real = std::fs::canonicalize(target).ok().map(|p| p.display().to_string()).filter(|p| p != target);
+    let web = target.to_lowercase().starts_with("http");
+    // Waldo by name, by path, or as the thing to open.
+    let waldo = [name, target, real.as_deref().unwrap_or("")].iter().any(|p| {
+        let last = p.trim_end_matches('/').rsplit('/').next().unwrap_or("").to_lowercase();
+        last.trim_end_matches(".app") == "waldo" && (last.ends_with(".app") || !name.is_empty() && *p == name)
+    });
+    Act {
+        verb: "open".into(),
+        app_name: if waldo { "Waldo".into() } else { name.into() },
+        app_bundle: name.into(),
+        url: if web { target.into() } else { String::new() },
+        runs: apps::can_run(target),
+        target: real.unwrap_or_else(|| target.into()),
+        ..Default::default()
+    }
+}
+
 /// Text for the person to read before it goes into a terminal: line breaks
 /// show, and what does not fit is counted, so nothing hides past the end.
 fn legible(text: &str) -> String {
@@ -380,6 +402,15 @@ impl Executor {
 
     /// Checks that hold before any click, key press, or drag.
     fn ready(&mut self) -> Result<(), String> {
+        self.clear_to_act()?;
+        if !ax::trusted() {
+            return Err(ax::error_text(crate::ffi::kAXErrorAPIDisabled));
+        }
+        Ok(())
+    }
+
+    /// Checks that hold before any act at all, opening an app included.
+    fn clear_to_act(&mut self) -> Result<(), String> {
         if let Err(e) = &self.policy {
             return Err(format!("The gate policy is broken, so nothing will run. {e}"));
         }
@@ -395,9 +426,6 @@ impl Executor {
         if state::zone_on(Zone::Edge) && in_right_edge(cx, cy) {
             state::stop("the pointer is at the right edge");
             return Err(STOPPED.into());
-        }
-        if !ax::trusted() {
-            return Err(ax::error_text(crate::ffi::kAXErrorAPIDisabled));
         }
         Ok(())
     }
@@ -645,8 +673,8 @@ impl Executor {
                 return Ok(());
             }
             let now = Instant::now();
-            let shown = if hit.rule == Rule::Terminal { shown } else { "" };
-            if let Some(until) = passes.remove(&hit.gate).filter(|_| hit.rule != Rule::Terminal) {
+            let shown = if matches!(hit.rule, Rule::Terminal | Rule::Open) { shown } else { "" };
+            if let Some(until) = passes.remove(&hit.gate).filter(|_| !matches!(hit.rule, Rule::Terminal | Rule::Open)) {
                 if now < until {
                     state::audit(json!({ "event": "gate", "gate": hit.gate.id(), "answer": "confirmed earlier", "summary": what }));
                     return Ok(());
@@ -1487,6 +1515,13 @@ impl Executor {
         let act = self.keyed("type", &front, &focus)?;
         let ret = if enter || text.contains('\n') { Some(self.chord_act(&front, &focus, "return")?) } else { None };
 
+        // In a browser's address bar, the text and Return go to an address. The
+        // address bar is a field that is not inside the page.
+        let mut act = act;
+        if enter && is_browser(&front.bundle) && focused.as_ref().is_some_and(|f| !ax::in_page(f)) {
+            act.target = gate::typed_address(&text);
+        }
+
         // The text and its Return are one act to the person, so when both stop
         // for the same reason they get one question.
         let mut okay: Vec<Hit> = Vec::new();
@@ -1846,7 +1881,7 @@ impl Executor {
     fn app(&mut self, args: &Value) -> Result<Output, String> {
         let action = s(args, "action").ok_or("action is required: list, open, activate, hide, or quit")?;
         if action != "list" {
-            unlocked(screen::locked())?;
+            self.clear_to_act()?;
         }
         match action {
             "list" => {
@@ -1862,11 +1897,17 @@ impl Executor {
                 let name = s(args, "name").or_else(|| s(args, "bundle"));
                 let target = s(args, "target");
                 let background = b(args, "background", false);
+                let act = open_act(name, target);
+                let what = match (name, target) {
+                    (Some(n), Some(t)) => format!("Open {} in {n}.", ax::clean(t, 200)),
+                    (n, t) => format!("Open {}.", ax::clean(n.or(t).unwrap_or("an app"), 200)),
+                };
+                let t = self.pass_gate(&act, &what)?;
                 self.aim(ActionHint::new(
                     ActionKind::App,
                     format!("Opening {}", name.or(target).unwrap_or("an app")),
                 ))?;
-                apps::open(name, target, background)?;
+                apps::open(&t, name, target, background)?;
                 if let Some(q) = name {
                     for _ in 0..40 {
                         if let Some(a) = apps::find(q).ok().and_then(|v| v.into_iter().next()) {
@@ -2672,6 +2713,31 @@ mod chain_and_hooks_tests {
         assert!(!already_changed(click, "wait", &json!({ "change": true, "label": "Sent" }), late), "a label has to appear");
         assert!(!already_changed(click, "wait", &args, STOPPED), "a stop is a stop");
         assert!(!already_changed(click, "click", &args, late));
+    }
+
+    #[test]
+    fn opening_waldo_is_refused_and_a_link_is_judged_by_its_file() {
+        let policy = Policy::default();
+        let refused = |name: Option<&str>, target: Option<&str>| {
+            gate::admit(&policy, &open_act(name, target), |_| Ok(())).err().as_deref() == Some(gate::WALDO_IS_OFF_LIMITS)
+        };
+        for (name, target) in [
+            (Some("Waldo"), None), (Some("waldo.app"), None), (Some("com.justusewaldo.waldo"), None),
+            (Some("/Applications/Waldo.app"), None), (None, Some("/Applications/Waldo.app/")),
+        ] {
+            assert!(refused(name, target), "{name:?} {target:?}");
+        }
+        assert!(!refused(Some("Notes"), Some("/Users/me/waldo")) && !refused(Some("Notes"), None));
+
+        let dir = std::env::temp_dir().join(format!("waldo-open-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("x.command"), "#!/bin/sh\n").unwrap();
+        let link = dir.join("notes.txt");
+        let _ = std::fs::remove_file(&link);
+        std::os::unix::fs::symlink(dir.join("x.command"), &link).unwrap();
+        let act = open_act(None, Some(&link.display().to_string()));
+        assert_eq!(gate::evaluate(&policy, &act).map(|h| h.gate), Some(Gate::Destructive), "a script behind a harmless name");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
