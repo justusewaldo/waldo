@@ -252,6 +252,15 @@ pub fn audit_path() -> PathBuf {
     dir().join("audit.jsonl")
 }
 
+/// Writes a whole file that only this user can read.
+pub fn write_private(path: &Path, body: &[u8]) -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let mut f = fs::OpenOptions::new().create(true).write(true).truncate(true).mode(0o600).open(path)?;
+    // The mode counts only for a new file.
+    f.set_permissions(fs::Permissions::from_mode(0o600))?;
+    f.write_all(body)
+}
+
 /// Appends one line to the audit log. Never fails the caller.
 pub fn audit(mut entry: Value) {
     if let Some(map) = entry.as_object_mut() {

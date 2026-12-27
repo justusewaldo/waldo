@@ -1210,7 +1210,7 @@ pub fn export(since: Option<&str>, out: &Path) -> Result<usize, String> {
     if let Some(parent) = out.parent().filter(|p| !p.as_os_str().is_empty()) {
         fs::create_dir_all(parent).map_err(|e| format!("Could not make {}: {e}", parent.display()))?;
     }
-    fs::write(out, body).map_err(|e| format!("Could not write {}: {e}", out.display()))?;
+    state::write_private(out, body.as_bytes()).map_err(|e| format!("Could not write {}: {e}", out.display()))?;
     Ok(count)
 }
 

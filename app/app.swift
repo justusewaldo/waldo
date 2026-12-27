@@ -50,7 +50,14 @@ func canAct() -> Bool { AXIsProcessTrusted() }
 func canSee() -> Bool { CGPreflightScreenCaptureAccess() }
 func stopped() -> Bool { FileManager.default.fileExists(atPath: stopFile) }
 func paused() -> Bool { FileManager.default.fileExists(atPath: pauseFile) }
+/// The switch that this menu throws.
 func bypassed() -> Bool { FileManager.default.fileExists(atPath: bypassFile) }
+/// Bypass is on for what runs now: by the switch, by WALDO_BYPASS, or for one
+/// task that was started with --bypass.
+func bypassNow() -> Bool {
+    let set = (ProcessInfo.processInfo.environment["WALDO_BYPASS"] ?? "").trimmingCharacters(in: .whitespaces).lowercased()
+    return bypassed() || ["1", "on", "true", "yes"].contains(set) || currentTask()?.bypass == true
+}
 func cornerStopOn() -> Bool { FileManager.default.fileExists(atPath: cornerOnFile) }
 func edgeStopOn() -> Bool { FileManager.default.fileExists(atPath: edgeOnFile) }
 func tracesOn() -> Bool { FileManager.default.fileExists(atPath: traceOnFile) }
@@ -86,6 +93,8 @@ struct TaskNow {
     let state: String
     /// Another app's AI drives this task, over MCP. Its name, for the menu.
     let driver: String?
+    /// The task was started with bypass on, whatever the switch says.
+    let bypass: Bool
 }
 
 func alive(_ pid: pid_t) -> Bool { pid > 1 && (kill(pid, 0) == 0 || errno == EPERM) }
@@ -96,7 +105,8 @@ func currentTask() -> TaskNow? {
           let pid = (v["pid"] as? NSNumber)?.int32Value, alive(pid) else { return nil }
     return TaskNow(pid: pid, group: (v["group"] as? NSNumber)?.int32Value,
                    box: (v["box"] as? NSNumber)?.int32Value, state: (v["state"] as? String) ?? "",
-                   driver: v["driver"] as? String)
+                   driver: v["driver"] as? String,
+                   bypass: (v["bypass"] as? Bool) == true)
 }
 
 /// A selectable model for a provider.
@@ -692,7 +702,7 @@ final class WaldoApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         record(grants)
         isPaused = paused()
         isStopped = stopped()
-        isBypassed = bypassed()
+        isBypassed = bypassNow()
         showGrants()
         // Refresh full runtime discovery asynchronously right after launch.
         check(force: true)
@@ -749,7 +759,7 @@ final class WaldoApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// The pause, stop, and bypass switches. The person can throw them in the
     /// overlay, with esc, in a terminal, or here, so the glove follows them.
     func watchSwitches() {
-        let p = paused(), h = stopped(), b = bypassed()
+        let p = paused(), h = stopped(), b = bypassNow()
         if p != isPaused || h != isStopped || b != isBypassed {
             isPaused = p
             isStopped = h
@@ -852,7 +862,7 @@ final class WaldoApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let now = currentTask()
         let running = now?.state == "running"
         let b = bypassed()
-        let suffix = b ? " (bypass on)" : ""
+        let suffix = bypassNow() ? " (bypass on)" : ""
         working.title = !grants.ready ? "Waldo needs setting up"
             : stopped() ? "Waldo is stopped"
             : paused() ? "Waldo is paused"
@@ -1302,6 +1312,7 @@ final class WaldoApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         p.currentDirectoryURL = home
         let log = logDir.appendingPathComponent("tasks.log")
         if !FileManager.default.fileExists(atPath: log.path) { FileManager.default.createFile(atPath: log.path, contents: nil) }
+        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: log.path)
         if let handle = try? FileHandle(forWritingTo: log) {
             handle.seekToEndOfFile()
             p.standardOutput = handle

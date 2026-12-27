@@ -10,7 +10,7 @@ use std::time::Duration;
 
 pub use waldo_core::state::{
     audit, audit_path, bypass_reason, bypassed, bypassed_with, dir, for_the_log, format_utc, now, quiet_keys, set_bypass,
-    set_zone, stop_reason, stopped, tmp_dir, unix_seconds, zone_on, Zone,
+    set_zone, stop_reason, stopped, tmp_dir, unix_seconds, write_private, zone_on, Zone,
 };
 
 fn stop_file() -> PathBuf {

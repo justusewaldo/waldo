@@ -121,7 +121,7 @@ pub fn entry_from_run(v: &Value) -> Option<Entry> {
 }
 
 fn write_transcript(dir: &Path, e: &Entry) {
-    let _ = fs::write(dir.join("transcript.md"), transcript(e));
+    let _ = state::write_private(&dir.join("transcript.md"), transcript(e).as_bytes());
 }
 
 /// Writes a run's transcript from its `run.json`.
@@ -446,7 +446,7 @@ pub fn export(e: &Entry, to: Option<&Path>) -> Result<PathBuf, String> {
     if let Some(parent) = dest.parent() {
         fs::create_dir_all(parent).map_err(|err| format!("Could not make {}: {err}", parent.display()))?;
     }
-    fs::write(&dest, transcript(e)).map_err(|err| format!("Could not write {}: {err}", dest.display()))?;
+    state::write_private(&dest, transcript(e).as_bytes()).map_err(|err| format!("Could not write {}: {err}", dest.display()))?;
     state::audit(json!({ "event": "transcript", "id": e.id, "path": dest.display().to_string() }));
     Ok(dest)
 }
@@ -600,6 +600,7 @@ mod tests {
         assert_eq!(rj["steps"].as_array().unwrap().len(), 2, "the run's folder keeps every step");
         assert!(rj["started"].is_string() && rj["started_unix"].is_u64());
         assert!(fs::read_to_string(run.join("transcript.md")).unwrap().contains("3 unread."));
+        assert_eq!(std::os::unix::fs::PermissionsExt::mode(&fs::metadata(run.join("transcript.md")).unwrap().permissions()) & 0o777, 0o600);
         let full = find(&id).unwrap();
         assert_eq!(full.steps.len(), 2, "find reads the full record back");
         assert_eq!(full.session, session.id);

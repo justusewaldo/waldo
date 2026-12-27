@@ -217,7 +217,7 @@ impl Exhaust {
     pub fn save_to(&self, dest: &Path) {
         let tmp = dest.with_extension("writing");
         if let Ok(body) = serde_json::to_string_pretty(self) {
-            if fs::write(&tmp, body).is_ok() {
+            if state::write_private(&tmp, body.as_bytes()).is_ok() {
                 let _ = fs::rename(&tmp, dest);
             }
         }
@@ -511,6 +511,7 @@ mod tests {
         );
         ex.last_app = Some("Google Chrome".into());
         ex.save_to(&file);
+        assert_eq!(std::os::unix::fs::PermissionsExt::mode(&fs::metadata(&file).unwrap().permissions()) & 0o777, 0o600);
 
         let reloaded = Exhaust::load_from(&file);
         assert_eq!(

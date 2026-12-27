@@ -378,13 +378,14 @@ impl Session {
             "box": box_pid,
             "state": state,
             "agent": agent,
+            "bypass": forced_bypass(),
         }));
     }
 
     /// Says another app's AI drives this session, over MCP. `driver` is its
     /// name for the person. Its processes are its own: nobody ends them.
     pub fn tell_driver(&self, agent: &str, driver: &str) {
-        self.write(&json!({ "pid": me(), "group": null, "box": null, "state": "running", "agent": agent, "driver": driver }));
+        self.write(&json!({ "pid": me(), "group": null, "box": null, "state": "running", "agent": agent, "driver": driver, "bypass": forced_bypass() }));
     }
 
     fn write(&self, v: &Value) {
@@ -404,6 +405,12 @@ impl Drop for Session {
     fn drop(&mut self) {
         self.clear();
     }
+}
+
+/// Bypass is on for this session alone, from `--bypass` or `WALDO_BYPASS`. No
+/// switch file says so, and Waldo.app has to know, to show it.
+fn forced_bypass() -> bool {
+    crate::state::bypassed_with(|k| std::env::var(k).ok(), false)
 }
 
 /// The session running now, as `task.json` has it, if its process is alive.
