@@ -185,7 +185,7 @@ fn status() {
         })
         .collect();
     for extra in discovery::extra_runnable_acp_harnesses(false) {
-        found.push(format!("{} (acp)", extra.id));
+        found.push(format!("{} ({})", extra.id, if extra.acp_spec().is_some() { "acp" } else { "cli" }));
     }
     println!("AIs:               {}. `waldo discover`, `waldo use`, or `waldo key`.", found.join(", "));
     // Waldo.app writes what it last saw from macOS.
@@ -487,7 +487,7 @@ fn use_agent(args: &[String]) -> ExitCode {
                 .unwrap_or_default();
             let thinking = harness::chosen_thinking_for_id(&extra.id, Thinking::Off);
             println!(
-                "{mark} {:<10} {:<15} [model: {:<20} thinking: {:<6}] {} (ACP)",
+                "{mark} {:<10} {:<15} [model: {:<20} thinking: {:<6}] {}",
                 extra.id,
                 harness::cut(&extra.name, 15),
                 harness::cut(&model, 20),
@@ -539,9 +539,9 @@ fn use_agent(args: &[String]) -> ExitCode {
     }
 
     if let Some(h) = discovery::harness_by_id(word, true) {
-        if !h.ready || h.acp_spec().is_none() {
+        if !h.ready || !h.runs() {
             eprintln!(
-                "{} is not ready for ACP execution ({}).",
+                "{} is not ready ({}).",
                 h.name,
                 h.status_error.as_deref().unwrap_or("run `waldo discover --refresh`")
             );
@@ -558,7 +558,7 @@ fn use_agent(args: &[String]) -> ExitCode {
         }
         return match harness::choose_id(&h.id) {
             Ok(()) => {
-                println!("Tasks now run on {} (ACP).", h.name);
+                println!("Tasks now run on {}.", h.name);
                 ExitCode::SUCCESS
             }
             Err(e) => {
