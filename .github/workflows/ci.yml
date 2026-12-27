@@ -27,24 +27,30 @@ jobs:
       - name: Unit tests
         run: cargo test --workspace --locked
       - name: "Lint: OS state is never read by parsing program output"
-        run: cargo clippy -p waldo-core --locked -- -A clippy::all -D clippy::disallowed_methods
-      - name: Gate panel helper
-        run: swiftc -O crates/waldo-core/swift/ask.swift -o "$RUNNER_TEMP/waldo-ask"
+        run: cargo clippy -p waldo-core -p waldo-runtime --locked -- -A clippy::all -D clippy::disallowed_methods
+      - name: Waldo.app builds, with no certificate and no key
+        run: make app
 
   linux:
     name: "Linux: the MCP server starts and lists its tools"
     # MCP directories such as Glama start servers on Linux to list their tools.
-    # There, every Waldo tool answers that it runs on macOS only.
+    # The runner has no desktop, so a tool call there must answer with an error.
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+      - name: What the Linux overlay's self-test loads
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q python3-gi python3-gi-cairo gir1.2-gtk-3.0 gir1.2-webkit2-4.1
       - name: Build the command line and the MCP server
         run: cargo build -p waldo-mcp --locked
       - name: Unit tests that apply off macOS
-        run: cargo test -p waldo-core -p waldo-mcp --locked
+        run: cargo test -p waldo-core -p waldo-runtime -p waldo-mcp --locked
       - name: initialize, tools/list, and a tool call over stdio
+        env:
+          WALDO_OVERLAY: "off" # there is no display to show it on
         run: |
           printf '%s\n' \
             '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}' \
@@ -55,7 +61,7 @@ jobs:
           cat replies.jsonl
           grep -q '"serverInfo":{"name":"waldo"' replies.jsonl
           test "$(grep -o '"inputSchema"' replies.jsonl | wc -l)" -eq 10
-          grep -q 'runs on macOS only' replies.jsonl
+          grep '"id":3' replies.jsonl | grep -q '"isError":true'
       - name: The Docker image directories use
         run: |
           docker build -f docker/Dockerfile -t waldo-mcp .
@@ -70,8 +76,9 @@ jobs:
         with:
           fetch-depth: 0
       - name: No home paths or personal email addresses in added lines
+        # Tests use /Users/me as a made-up home folder.
         run: |
-          added=$(git diff --unified=0 "origin/${{ github.base_ref }}...HEAD" | grep -E '^\+' | grep -vE '^\+\+\+' || true)
+          added=$(git diff --unified=0 "origin/${{ github.base_ref }}...HEAD" | grep -E '^\+' | grep -vE '^\+\+\+' | sed 's|/Users/me/||g' || true)
           if printf '%s\n' "$added" | grep -nE '/Users/[A-Za-z0-9._-]+/|/home/[A-Za-z0-9._-]+/|[A-Za-z0-9._%+-]+@(gmail|googlemail|yahoo|hotmail|outlook|icloud|proton|protonmail)\.(com|me)'; then
             echo "::error::Added lines contain a home path or a personal email address. Remove it before merging."
             exit 1

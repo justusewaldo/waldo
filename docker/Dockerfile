@@ -1,7 +1,6 @@
 # For MCP directories that start a server on Linux to list its tools, such as
-# Glama. Waldo drives Mac apps, so here it lists its tools and answers every
-# call with "Waldo runs on macOS only". To use Waldo, install it on a Mac:
-# https://justusewaldo.com
+# Glama. The image has no desktop, so here Waldo lists its tools and cannot
+# act. To use Waldo, install it on a Mac: https://justusewaldo.com
 #
 #   docker build -f docker/Dockerfile -t waldo-mcp .
 #   docker run -i --rm waldo-mcp

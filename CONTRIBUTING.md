@@ -10,8 +10,8 @@ Everyone who takes part follows the [code of conduct](CODE_OF_CONDUCT.md). A way
 
 | Branch | For |
 |---|---|
-| `ui/<name>` | Windows people see: the bar, onboarding, the gate panel |
-| `core/<name>` | The tools, the gate rules, the MCP server |
+| `ui/<name>` | Windows people see: Waldo.app, the overlay, onboarding, the gate panel |
+| `core/<name>` | The tools, the gate rules, the MCP server, the connectors |
 | `docs/<name>` | README and docs only |
 | `ci/<name>` | Workflows and build scripts |
 
@@ -19,7 +19,7 @@ Everyone who takes part follows the [code of conduct](CODE_OF_CONDUCT.md). A way
 
 1. Branch from `main`: `git switch -c ui/<name> origin/main`.
 2. Push early and open a **draft** pull request. CI runs on every push.
-3. CI builds every crate, test target, and example. It runs the unit tests, the lint that stops OS state being read by parsing program output, and a build of the gate panel. It also checks added lines for home paths and personal email addresses.
+3. CI builds every crate, test target, and example. It runs the unit tests, the lint that stops OS state being read by parsing program output, and `make app`. It also checks added lines for home paths and personal email addresses.
 4. CI cannot run the live checks, because they need Accessibility and Screen Recording grants. Run `make live` on your Mac and say so in the pull request.
 5. A UI change shows a screenshot or a short GIF in the pull request.
 6. When the work is ready, mark the pull request ready for review. Merge with **rebase**, so `main` keeps a straight history. GitHub's merge buttons record the merger's account email as the committer. Before you merge on the web, turn on "Keep my email addresses private" in GitHub's email settings. Or fast-forward from your machine: rebase the branch on `origin/main`, then `git push origin <branch>:main`. GitHub marks the pull request merged.
@@ -38,7 +38,7 @@ Versions follow [SemVer](https://semver.org/). The MCP server reports the worksp
 3. Open a pull request, wait for CI, and merge with rebase.
 4. Tag the merge on `main` and push the tag: `git tag -a v<version> -m "Waldo <version>"`, then `git push origin v<version>`.
 5. Publish a GitHub release from the tag, with that version's changelog entry as the notes.
-6. Publish the crates, core first: `cargo publish -p waldo-core`, then `cargo publish -p waldo-mcp`.
+6. Publish the crates in this order: `cargo publish -p waldo-core`, `cargo publish -p waldo-runtime`, then `cargo publish -p waldo-mcp`.
 7. Update the MCP Registry entry: set `version` in `server.json` (in both places), then run `mcp-publisher publish`.
 
 ## Commits
