@@ -11,8 +11,8 @@
 - **From 0.4.0:** an unknown name in `policy.json` now stops every act, and a list you leave out keeps its default. `waldo status` says what is wrong.
 - New tools: `wait`, and `run` for up to 20 steps in one call.
 - Pause, steer, history, workflows, and `waldo connect`.
-- Hard stops ask before typing in a terminal, catch hidden and look-alike letters, and never let the AI act on Waldo.
-- Bypass mode, off by default.
+- Hard stops: terminals ask and show the command, Waldo looks again before each click, and a yes counts for one app and one site. The AI cannot act on Waldo himself. Bypass mode turns the questions off. It starts off.
+- Typed text is never logged. Screenshots are kept only after `waldo traces on`.
 
 ## Before 1.0.0
 

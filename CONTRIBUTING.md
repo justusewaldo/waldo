@@ -15,8 +15,8 @@ What a change needs:
 
 Rules:
 
-- No personal data in code, tests, pictures, or commit messages: no home paths, emails, names, or keys. Commit with your GitHub `noreply` address.
+- No personal data in code, tests, pictures, or commit messages: no home paths, emails, names, or keys. Commit with your GitHub `noreply` address. CI looks for keys.
 - Never read, store, or pass a login token.
-- One idea per commit.
+- One idea per commit. People can be co-authors. AI tools do not sign: `scripts/check-commits.sh origin/main..HEAD`.
 
 Way past a hard stop? [SECURITY.md](SECURITY.md), not an issue. Everyone follows the [code of conduct](CODE_OF_CONDUCT.md).

@@ -5,6 +5,7 @@
 - Never turn on bypass, in Waldo or for him.
 - Never click through a macOS permission window, or script one. The person does that.
 - Use your shell for Waldo work only as your permission mode allows.
+- Waldo needs no API key. A person who wants one runs `waldo key NAME -` and pastes it. Never handle it yourself.
 
 ## Check first
 
