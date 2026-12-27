@@ -25,17 +25,17 @@ The hard stops cover neither.
 
 ## Malware
 
-A program that already runs as you can turn on bypass, change the rules, read the records, or use Waldo's eyes and hands with no macOS prompt. Nothing here stops that.
+A program that already runs as you can turn on bypass, change the rules, read the history, or use Waldo's eyes and hands with no macOS prompt. Nothing here stops that.
 
 ## What is kept
 
-- `~/.waldo` has each task as you typed it, its steps, and the answer.
-- `audit.jsonl`, beside `policy.json`, has every tool call and the start of each reply, with text from your screen. Typed text is never logged, only its length.
-- Waldo keeps screenshots only after `waldo traces on`. Your AI's own app may keep its own record. Antigravity keeps the screenshots it gets.
+- A small history: what you asked, the answers, and the kind of each step. You can clear it, or turn it off. [Privacy](privacy.md) lists every file and every network call.
+- No log. So nobody can look back at exactly what Waldo clicked, and bugs are harder to trace.
+- Waldo keeps no screenshots. Your AI's own app may keep its own record. Antigravity keeps the screenshots it gets.
 
 ## An API key
 
-A key is optional, and its company bills you. For Gemini keys, by his own count, Waldo stops at US$10 a month and asks at US$1 a job. `waldo budget` changes both. Other keys have no money limit here.
+A key is optional, and its company bills you. For Gemini keys, Waldo asks at US$1 a job. `waldo budget` changes that. He keeps no total, so there is no monthly limit. Other keys have no money limit here.
 
 ## In use
 

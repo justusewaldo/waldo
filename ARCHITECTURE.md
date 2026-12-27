@@ -45,7 +45,7 @@ When the AI has a saved API key, `direct.rs` calls its web API and runs the tool
 
 `waldo serve`, run by Waldo.app, listens on `waldo.sock`. A `waldo mcp` that another app starts hands its session over, so the app's grants cover it. Only your user can open the socket. `WALDO_MCP=direct` skips it.
 
-Programs share switches as files in `~/Library/Application Support/Waldo`: `STOP`, `PAUSE`, `BYPASS`, `CORNER_ON`, `EDGE_ON`, and `TRACE_ON` are on while the file exists. `policy.json`, `keys.json`, and `audit.jsonl` are there too. Finished tasks are in `~/.waldo`. `WALDO_HOME` moves everything.
+Programs share switches as files in `~/Library/Application Support/Waldo`: `STOP`, `PAUSE`, `BYPASS`, `CORNER_ON`, and `EDGE_ON` are on while the file exists. `policy.json` and `keys.json` are there too. History and saved workflows are in `~/.waldo`. [docs/privacy.md](docs/privacy.md) lists every file. `WALDO_HOME` moves everything.
 
 ## Shared drawing code
 

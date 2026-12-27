@@ -21,6 +21,8 @@ In `~/Library/Application Support/Waldo`:
 - `agent`, `providers.json`, `budget.json`, `policy.json`, and `history_keep`: your settings.
 - `keys.json`: API keys you saved.
 - `discovery.json`: which AIs are here, and their models.
+- `gate.lock`, `gate.pending`, and other lock files: empty, or a time. They stop two questions at once.
+- Helpers, only when Waldo built them himself.
 - `run`: files of a running task. They go when it ends. After a crash, they go at the next start.
 
 In `~/.waldo`: workflows you saved, and `harnesses.json`.

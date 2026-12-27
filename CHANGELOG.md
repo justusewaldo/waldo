@@ -13,7 +13,8 @@
 - New tools: `wait`, and `run` for up to 20 steps in one call.
 - Pause, steer, history, workflows, and `waldo connect`.
 - Hard stops: terminals ask and show the command, Waldo looks again before each click, and a yes counts for one app and one site. The AI cannot act on Waldo himself. Bypass mode turns the questions off. It starts off.
-- Typed text is never logged. Screenshots are kept only after `waldo traces on`.
+- No tracking, no logs, and no saved screenshots. A small history stays on your Mac for 30 days, and you can clear it or turn it off. See [privacy](docs/privacy.md). `waldo forget` removes what older versions kept.
+- **From 0.4.0:** `waldo log` and `audit.jsonl` are gone.
 
 ## Before 1.0.0, under Apache 2.0
 

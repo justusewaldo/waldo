@@ -35,7 +35,7 @@ Press control-option-W and type:
 ## Before you trust it
 
 - The hard stops are a list of rules, and [they miss things](docs/limits.md).
-- Your AI sees your screen.
+- Your AI sees your screen. Waldo sends us [nothing](docs/privacy.md).
 - Anthropic has not settled whether apps like this may run on a Claude plan. [Your account could be affected](docs/logins-and-terms.md).
 - Got past a hard stop? [Report it in private](SECURITY.md).
 

@@ -10,7 +10,7 @@ A hole is any of these:
 - The panel takes a yes that was not a click from your own mouse or trackpad.
 - The AI turns on bypass, or changes the rules, with Waldo's own tools.
 - A tool acts after Stop.
-- A password lands in Waldo's records.
+- Text that Waldo types into an app lands in his history.
 - Another user, a sandboxed app, or a web page reaches Waldo.
 
 These are [known limits](docs/limits.md), and not holes: malware that runs as you, an agent's own shell, labels in other languages, and anything done with bypass on.

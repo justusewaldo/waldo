@@ -123,5 +123,7 @@ jobs:
           # On main, only what this push added, when git still has the commit before it.
           if [ -n "$BEFORE" ] && git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then range="$BEFORE..HEAD"; fi
           scripts/check-commits.sh "$range" || { echo "::error::A commit message has a line an AI tool added. The commit and the fix are above."; exit 1; }
+      - name: The license files agree
+        run: scripts/check-license.sh
       - name: The scripts themselves work
         run: scripts/test.sh
