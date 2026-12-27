@@ -1183,6 +1183,27 @@ mod tests {
 
     #[cfg(target_os = "macos")]
     #[test]
+    fn the_hints_name_only_what_works() {
+        let start = PAGE.find("// hints: start").expect("the hints start");
+        let end = PAGE.find("// hints: end").expect("the hints end");
+        let hints = &PAGE[start..end];
+        let say = |set: &str| {
+            let js = format!("{hints}\n{set};\n[lockedText(), freeText()].join(\"|\")");
+            #[allow(clippy::disallowed_methods)] // runs the page's own rule in macOS's JavaScript
+            let out = Command::new("/usr/bin/osascript").args(["-l", "JavaScript", "-e", &js]).output().expect("osascript runs");
+            assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+            String::from_utf8_lossy(&out.stdout).to_string()
+        };
+        let plain = say("0");
+        assert!(plain.contains("esc") && plain.contains("Pause") && plain.contains("Stop"), "{plain}");
+        assert!(!plain.contains("edge") && !plain.contains("corner"), "both zones start off: {plain}");
+        assert!(!say("zones.bar = false").split('|').nth(1).unwrap().contains("in the bar"), "without the grant the bar has no buttons");
+        assert!(say("zones.edge = true").contains("right edge"));
+        assert!(say("zones.corner = true").contains("top-left corner"));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
     fn swiftc_builds_the_helper_and_its_rules_hold() {
         let dir = std::env::temp_dir().join(format!("waldo-overlay-build-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);

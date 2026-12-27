@@ -129,9 +129,9 @@ pub fn set_bypass(on: bool, reason: &str) -> bool {
     }
 }
 
-/// A pointer stop zone, switched on or off across sessions. The right edge
-/// starts on. The corner starts off, because a hand on its way to the Apple
-/// menu would end a task by accident.
+/// A pointer stop zone, switched on or off across sessions. Both start off,
+/// because a hand on its way to the Apple menu or a scroll bar would end a
+/// task by accident. Esc, Pause, and Stop need no switch.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Zone {
     /// The top-left hot corner of the main display.
@@ -163,30 +163,27 @@ impl Zone {
         }
     }
 
-    /// The switch: a file that turns the corner on, or the edge off. With no
-    /// file, each zone is as it starts.
-    fn switch(self) -> (PathBuf, bool) {
+    /// The switch: a file that turns the zone on. With no file, it is off.
+    fn switch(self) -> PathBuf {
         match self {
-            Zone::Corner => (dir().join("CORNER_ON"), true),
-            Zone::Edge => (dir().join("EDGE_OFF"), false),
+            Zone::Corner => dir().join("CORNER_ON"),
+            Zone::Edge => dir().join("EDGE_ON"),
         }
     }
 }
 
 /// True when pushing the pointer into this zone stops Waldo.
 pub fn zone_on(zone: Zone) -> bool {
-    let (file, on_with_file) = zone.switch();
-    file.exists() == on_with_file
+    zone.switch().exists()
 }
 
 /// Turns a stop zone on or off across sessions. Returns true if it changed.
 pub fn set_zone(zone: Zone, on: bool, reason: &str) -> bool {
     let was = zone_on(zone);
-    let (file, on_with_file) = zone.switch();
-    if on == on_with_file {
-        throw(&file, reason);
+    if on {
+        throw(&zone.switch(), reason);
     } else {
-        let _ = fs::remove_file(&file);
+        let _ = fs::remove_file(zone.switch());
     }
     if was != on {
         audit(json!({
@@ -266,16 +263,15 @@ mod tests {
         assert!(bypassed_with(|_| Some("1".into()), false));
         assert!(set_bypass(false, "a test"));
         assert!(!bypassed());
-        assert!(!zone_on(Zone::Corner) && zone_on(Zone::Edge));
-        assert!(!set_zone(Zone::Corner, false, "a test"));
-        assert!(set_zone(Zone::Corner, true, "a test"));
-        assert!(zone_on(Zone::Corner) && zone_on(Zone::Edge));
-        assert!(set_zone(Zone::Corner, false, "a test"));
-        assert!(!zone_on(Zone::Corner));
-        assert!(set_zone(Zone::Edge, false, "a test"));
-        assert!(!zone_on(Zone::Edge));
-        assert!(set_zone(Zone::Edge, true, "a test"));
-        assert!(zone_on(Zone::Edge));
+        for (zone, other, file) in [(Zone::Corner, Zone::Edge, "CORNER_ON"), (Zone::Edge, Zone::Corner, "EDGE_ON")] {
+            assert!(!zone_on(zone), "{zone:?} starts off");
+            assert!(!set_zone(zone, false, "a test"));
+            assert!(set_zone(zone, true, "a test"));
+            assert!(home.join(file).is_file());
+            assert!(zone_on(zone) && !zone_on(other), "{zone:?} goes on alone");
+            assert!(set_zone(zone, false, "a test"));
+            assert!(!zone_on(zone));
+        }
         assert_eq!(Zone::parse("top-left"), Some(Zone::Corner));
         assert_eq!(Zone::parse("right-edge"), Some(Zone::Edge));
         assert_eq!(Zone::parse("bottom"), None);

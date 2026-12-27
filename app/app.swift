@@ -23,7 +23,7 @@ let stopFile = state.appendingPathComponent("STOP").path
 let pauseFile = state.appendingPathComponent("PAUSE").path
 let bypassFile = state.appendingPathComponent("BYPASS").path
 let cornerOnFile = state.appendingPathComponent("CORNER_ON").path
-let edgeOffFile = state.appendingPathComponent("EDGE_OFF").path
+let edgeOnFile = state.appendingPathComponent("EDGE_ON").path
 let traceOffFile = state.appendingPathComponent("TRACE_OFF").path
 let logDir = home.appendingPathComponent("Library/Logs/Waldo")
 /// Everything Waldo has done, one folder per session, run, and workflow, as
@@ -43,7 +43,7 @@ func stopped() -> Bool { FileManager.default.fileExists(atPath: stopFile) }
 func paused() -> Bool { FileManager.default.fileExists(atPath: pauseFile) }
 func bypassed() -> Bool { FileManager.default.fileExists(atPath: bypassFile) }
 func cornerStopOn() -> Bool { FileManager.default.fileExists(atPath: cornerOnFile) }
-func edgeStopOn() -> Bool { !FileManager.default.fileExists(atPath: edgeOffFile) }
+func edgeStopOn() -> Bool { FileManager.default.fileExists(atPath: edgeOnFile) }
 func tracesOn() -> Bool { !FileManager.default.fileExists(atPath: traceOffFile) }
 
 /// A saved workflow, as `waldo workflow` keeps it: a folder in

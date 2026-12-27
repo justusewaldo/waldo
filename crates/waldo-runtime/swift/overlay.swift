@@ -23,8 +23,8 @@
 //      person's session.
 //   2. Only the person's own mouse and keyboard are held. Waldo's events
 //      carry a tag and pass, and so do events that other apps post.
-//   3. The pointer still moves, and the right edge stops Waldo. The person
-//      can turn the edge off, and the top-left corner on, in Waldo.app.
+//   3. The pointer still moves. The person can make the right edge or the
+//      top-left corner stop Waldo, in Waldo.app. Both start off.
 //   4. Esc pauses Waldo and hands everything back. A real click on the bar's
 //      button pauses him, or plays him again. While paused, his tool calls
 //      wait for play. A real click on Steer pauses him and opens a line
@@ -152,9 +152,9 @@ struct Keeper {
     var bypassRects: [CGRect] = []
     /// Where the steer button is, on each display.
     var steerRects: [CGRect] = []
-    /// The stop zones the person left on in Waldo.app's settings.
-    var cornerOn = true
-    var edgeOn = true
+    /// The stop zones, which the person can turn on in Waldo.app's settings.
+    var cornerOn = false
+    var edgeOn = false
     /// Keys and buttons the person pressed before the hold. Their releases pass.
     var downKeys = Set<Int64>()
     var downButtons = Set<Int64>()
@@ -263,14 +263,14 @@ func pauseFile() -> String { home + "/PAUSE" }
 func bypassFile() -> String { home + "/BYPASS" }
 func agentFile() -> String { home + "/agent" }
 func cornerOnFile() -> String { home + "/CORNER_ON" }
-func edgeOffFile() -> String { home + "/EDGE_OFF" }
+func edgeOnFile() -> String { home + "/EDGE_ON" }
 func steerFile() -> String { home + "/STEER" }
 func steerLogFile() -> String { home + "/steers.jsonl" }
 
-/// The stop zones, as Waldo.app's settings left them. The corner is off until
-/// it is switched on. The edge is on until it is switched off.
+/// The stop zones, as Waldo.app's settings left them. Each is off until it is
+/// switched on.
 func cornerZoneOn() -> Bool { !home.isEmpty && FileManager.default.fileExists(atPath: cornerOnFile()) }
-func edgeZoneOn() -> Bool { home.isEmpty || !FileManager.default.fileExists(atPath: edgeOffFile()) }
+func edgeZoneOn() -> Bool { !home.isEmpty && FileManager.default.fileExists(atPath: edgeOnFile()) }
 
 /// Appends one line to a file only this user can read.
 func appendLine(_ line: String, to path: String) {
@@ -1620,6 +1620,10 @@ func runSelftest() -> Bool {
 
     k.armed = true
     k.holding = true
+    check("the corner is just a place until the person turns it on", k.decide(Facts(kind: .moved, at: CGPoint(x: 1, y: 2))), .pass)
+    check("so is the right edge", k.decide(Facts(kind: .moved, at: CGPoint(x: 1918, y: 500))), .pass)
+    k.cornerOn = true
+    k.edgeOn = true
     check("the corner stops Waldo and the move goes through", k.decide(Facts(kind: .moved, at: CGPoint(x: 1, y: 2))), .corner)
     check("after the corner nothing is held", k.decide(Facts(kind: .down, at: mid)), .pass)
 
@@ -1647,8 +1651,6 @@ func runSelftest() -> Bool {
     k.edgeOn = false
     check("with the edge off, the edge is just a place", k.decide(Facts(kind: .moved, at: CGPoint(x: 3838, y: 500))), .pass)
     check("with both off, esc still pauses Waldo", k.decide(Facts(kind: .key, code: escKey)), .pause)
-    k.cornerOn = true
-    k.edgeOn = true
 
     var before = Keeper()
     before.armed = true
@@ -1737,7 +1739,7 @@ if !listenFor.isEmpty {
 }
 
 let overlay = Overlay()
-// The tap runs even with the hold off: the bar's button and the corner need it.
+// The tap runs even with the hold off: the bar's buttons and the stop zones need it.
 overlay.lockAvailable = askMode ? false : startTap()
 overlay.start()
 

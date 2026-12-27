@@ -285,10 +285,10 @@ mod tests {
         let _turn = HOME.lock().unwrap_or_else(|e| e.into_inner());
         let home = std::env::temp_dir().join(format!("waldo-runtime-zones-{}", std::process::id()));
         std::env::set_var("WALDO_HOME", &home);
-        assert!(!zone_on(Zone::Corner) && zone_on(Zone::Edge), "the corner starts off, the edge on");
+        assert!(!zone_on(Zone::Corner) && !zone_on(Zone::Edge), "both start off");
         assert!(!set_zone(Zone::Corner, false, "a test"), "already off");
         assert!(set_zone(Zone::Corner, true, "a test"));
-        assert!(zone_on(Zone::Corner) && zone_on(Zone::Edge), "the corner goes on alone");
+        assert!(zone_on(Zone::Corner) && !zone_on(Zone::Edge), "the corner goes on alone");
         assert!(set_zone(Zone::Corner, false, "a test"));
         assert!(!zone_on(Zone::Corner));
         assert_eq!(Zone::parse("Top-Left"), Some(Zone::Corner));

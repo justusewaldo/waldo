@@ -3034,19 +3034,22 @@ var WaldoMotion = (() => {
   const mine = (x, y) => x >= display.x && x < display.x + display.w && y >= display.y && y < display.y + display.h;
   const local = (x, y) => ({ x: x - display.x, y: y - display.y });
 
-  /** The stop zones the person left on, so the hints name only what works. */
-  const zones = { corner: false, edge: true };
+  /** The stop zones the person turned on, so the hints name only what works. */
+  // hints: start
+  const zones = { corner: false, edge: false, bar: true };
   const PAUSED = "Paused. The mouse and keyboard are yours.";
   function lockedText() {
     if (zones.edge) return "Waldo has the mouse and keyboard. Press esc to pause, or slide to the right edge to stop.";
     if (zones.corner) return "Waldo has the mouse and keyboard. Press esc to pause, or push into the top-left corner to stop.";
-    return "Waldo has the mouse and keyboard. Press esc to pause.";
+    return "Waldo has the mouse and keyboard. Press esc or click Pause. Then Stop ends the task.";
   }
   function freeText() {
     if (zones.edge) return "Waldo is working. Slide your pointer to the right edge to stop him.";
     if (zones.corner) return "Waldo is working. Push your pointer into the top-left corner to stop him.";
-    return "Waldo is working. Press Pause or Stop in the bar to stop him.";
+    if (!zones.bar) return "Waldo is working. Pause or stop him from the menu bar, or with waldo stop.";
+    return "Waldo is working. Click Pause in the bar. Then Stop ends the task.";
   }
+  // hints: end
 
   function caption(text) {
     $("barText").textContent = text || "";
@@ -3134,6 +3137,7 @@ var WaldoMotion = (() => {
     if (typeof m.bypass === "boolean") setBypass(m.bypass, false);
     if (typeof m.corner === "boolean") zones.corner = m.corner;
     if (typeof m.edge === "boolean") zones.edge = m.edge;
+    zones.bar = m.controls !== false;
     body.classList.remove("asking");
     body.classList.toggle("free", !m.locked);
     body.classList.toggle("watch", watch);

@@ -61,8 +61,8 @@ waldo: hands for every AI on this Mac
   waldo play                Carry on after a pause, or after a stop. Same as resume.
   waldo stop [reason]       Stop every session now. Nothing runs until play.
   waldo resume              Clear the stop switch and any pause.
-  waldo corner [on|off]     Turn the top-left corner stop on or off.
-  waldo edge [on|off]       Turn the right edge stop on or off.
+  waldo corner [on|off]     Turn the top-left corner stop on or off. It starts off.
+  waldo edge [on|off]       Turn the right edge stop on or off. It starts off.
   waldo history [N]         List recent tasks. show ID prints one. --json for the app.
   waldo transcript [ID]     Save a task as Markdown in its run folder in ~/.waldo.
   waldo workflow            List saved workflows. save NAME -- TASK, run NAME, delete NAME.
@@ -77,8 +77,8 @@ waldo: hands for every AI on this Mac
 
 Records: everything Waldo has done lives in ~/.waldo, one folder per session, run, and workflow.
 
-Stop gesture: push the pointer into the right edge of the display. The top-left
-corner does the same once `waldo corner on` is set. Esc, Pause, Stop, and the menu bar always work.";
+To stop Waldo: press esc or Pause, then Stop, or run `waldo stop`. With `waldo edge on`
+or `waldo corner on`, pushing the pointer into the right edge or the top-left corner stops him too.";
 
 fn main() -> ExitCode {
     waldo_mcp::quiet_sigpipe();

@@ -47,7 +47,7 @@ fn zone_line(z: Zone) -> String {
     if on {
         format!("{}: ON. While Waldo works, {what}.", z.label())
     } else {
-        format!("{}: off. `waldo {} on` turns it back on.", z.label(), z.id())
+        format!("{}: off. `waldo {} on` turns it on.", z.label(), z.id())
     }
 }
 
