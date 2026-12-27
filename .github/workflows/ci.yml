@@ -84,3 +84,44 @@ jobs:
             exit 1
           fi
           echo "No home paths or personal email addresses in added lines."
+
+  history:
+    name: Secrets and commit messages
+    # Needs no licence and no token, so it runs the same on a fork.
+    runs-on: ubuntu-latest
+    env:
+      # What a pull request adds. On main, all of it.
+      ADDED: ${{ github.event_name == 'pull_request' && format('origin/{0}..HEAD', github.base_ref) || 'HEAD' }}
+      GITLEAKS: "8.30.1"
+      GITLEAKS_SHA256: 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Get gitleaks, and check that it is the one expected
+        run: |
+          curl -sSfL -o "$RUNNER_TEMP/gitleaks.tar.gz" "https://github.com/gitleaks/gitleaks/releases/download/v$GITLEAKS/gitleaks_${GITLEAKS}_linux_x64.tar.gz"
+          echo "$GITLEAKS_SHA256  $RUNNER_TEMP/gitleaks.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/gitleaks.tar.gz" -C "$RUNNER_TEMP" gitleaks
+      - name: No keys or tokens, in the commits or in the files
+        run: |
+          ok=yes
+          "$RUNNER_TEMP/gitleaks" git --no-banner --redact --verbose --log-opts="$ADDED" . || ok=no
+          "$RUNNER_TEMP/gitleaks" dir --no-banner --redact --verbose . || ok=no
+          if [ "$ok" = no ]; then
+            echo "::error::Something here looks like a key. The file and line are above."
+            echo "If it is real, replace it with its provider first: anything pushed is public. Then take it out of the commit that added it (git rebase -i) and push again. A later commit that deletes it is not enough."
+            echo "If it is made up, write one that does not look real, such as made-up-key, or end that line with a comment: gitleaks:allow"
+            exit 1
+          fi
+      - name: No AI tool signs a commit message. People can be co-authors
+        env:
+          BEFORE: ${{ github.event.before }}
+        run: |
+          range=$ADDED
+          # On main, only what this push added, when git still has the commit before it.
+          if [ -n "$BEFORE" ] && git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then range="$BEFORE..HEAD"; fi
+          scripts/check-commits.sh "$range" || { echo "::error::A commit message has a line an AI tool added. The commit and the fix are above."; exit 1; }
+      - name: The scripts themselves work
+        run: scripts/test.sh
