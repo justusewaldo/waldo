@@ -21,6 +21,8 @@ flowchart LR
 | `crates/waldo` | The `waldo` command and the MCP server. The package is `waldo-mcp` |
 | `app` | Waldo.app, and the scripts that build and sign it |
 
+`Cargo.lock` has 12 crates from crates.io. Think twice before you add one.
+
 ## One task
 
 1. The box starts `waldo do` (`crates/waldo/src/doit.rs`).
@@ -34,9 +36,9 @@ When the AI has a saved API key, `direct.rs` calls its web API and runs the tool
 
 ## Hard stops
 
-- `rules.rs` holds the rules, for every system. `evaluate` compares an act with them.
+- `rules.rs` holds the rules, for every system. `evaluate` compares an act with them, and `admit` makes a `Ticket` when an act may go ahead. Functions that press, type, scroll, drag, or open something take one, so code that skips the gate does not compile.
 - `gate.rs` shows the panel, `swift/ask.swift`. It takes no keys, and only a click from a real mouse or trackpad.
-- `admit` makes a `Ticket` when an act may go ahead. Functions that press, type, scroll, or drag take one, so code that skips the gate does not compile. <!-- check: KF hole 7, does opening an app or address take a Ticket too -->
+- Right before a click, `exec.rs` looks again, and stops if something else is there.
 - An act on Waldo himself is refused, with bypass on or off.
 
 ## Sockets and files

@@ -30,6 +30,6 @@ They can act without notice:
 
 ## What you can do instead
 
-- Use an API key: `waldo key claude`. Anthropic tells developers to do this.
+- Use an API key: `waldo key claude -` asks for it. Its account is billed. Anthropic tells developers to do this.
 - Use Antigravity: `waldo use gemini`.
 - Use Waldo from inside Claude Code: `waldo connect claude`. We found no page that clears this either.
