@@ -18,6 +18,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use waldo_runtime::acp::{self, AcpRun, AcpSpec};
+use waldo_runtime::connector::{self, Connector, Turn};
 use waldo_runtime::discovery;
 use waldo_runtime::exec::Executor;
 use waldo_runtime::harness::{self, Agent, Backend, Ev, Reader, Server, Target, Task, Thinking};
@@ -98,6 +99,9 @@ fn target_named(word: &str) -> Result<String, String> {
     }
     let clean = word.trim();
     if !clean.is_empty() {
+        if let Some(c) = connector::added(clean) {
+            return Ok(c.id.to_string());
+        }
         if let Some(h) = discovery::harness_by_id(clean, false) {
             return Ok(h.id);
         }
@@ -482,7 +486,8 @@ fn watch(shared: Arc<Shared>, say: PathBuf, sock: PathBuf) {
 /// Where the run is: the agent, its command, Waldo as its server, and the
 /// folder it starts in.
 struct Run<'a> {
-    agent: Agent,
+    target: &'a Target,
+    connector: &'static Connector,
     bin: &'a Path,
     server: Server<'a>,
     dir: &'a Path,
@@ -500,11 +505,11 @@ fn once(
     live: &mut Option<overlay::Live>,
 ) -> Outcome {
     println!("\n> {}", task.text);
-    let plan = run.agent.active_plan();
+    let plan = run.target.active_plan();
     if let Some(l) = live.as_mut() {
-        l.begin(task.text, run.agent.name(), &plan);
+        l.begin(task.text, run.connector.name, &plan);
     }
-    let mut cmd = harness::command_with_thinking(run.agent, run.bin, task, Some(thinking), &run.server, run.dir);
+    let mut cmd = run.connector.run(run.bin, &Turn { task, thinking: Some(thinking), server: &run.server, dir: run.dir });
     // The whole command, prompts included, so the run can be replayed.
     trace::event(
         "cli.command",
@@ -522,13 +527,13 @@ fn once(
     let mut child = match cmd.spawn() {
         Ok(c) => c,
         Err(e) => {
-            out.note = format!("Could not start {}: {e}", run.agent.name());
+            out.note = format!("Could not start {}: {e}", run.connector.name);
             return out;
         }
     };
     let group = child.id() as i32;
     put(&shared.group, Some(group));
-    session.tell("running", run.agent.id(), Some(group), live.as_ref().map(|l| l.pid() as i32));
+    session.tell("running", run.connector.id, Some(group), live.as_ref().map(|l| l.pid() as i32));
     let errors = child.stderr.take().map(|mut e| {
         std::thread::spawn(move || {
             let mut text = String::new();
@@ -536,7 +541,7 @@ fn once(
             text
         })
     });
-    let mut reader = Reader::new(run.agent);
+    let mut reader = Reader::of(run.connector);
     if let Some(stdout) = child.stdout.take() {
         for line in BufReader::new(stdout).lines() {
             let Ok(line) = line else { break };
@@ -583,7 +588,7 @@ fn once(
         println!("{}", out.note);
     }
     if !out.ok && !out.stopped {
-        if let Some(why) = harness::login_lost(run.agent, &format!("{}\n{}\n{stderr}", out.note, out.answer)) {
+        if let Some(why) = (run.connector.trouble)(&format!("{}\n{}\n{stderr}", out.note, out.answer)) {
             out.note = why.into();
             out.answer.clear();
             println!("{why}");
@@ -921,13 +926,13 @@ pub fn run(args: &[String]) -> ExitCode {
                 (o, agent.active_name().to_string())
             }
             Backend::Cli { bin, model, thinking } => {
-                let agent = target.as_agent().unwrap_or(Agent::Claude);
+                let connector = target.connector().unwrap_or(Agent::Claude.connector());
                 last_direct_agent = None;
                 last_acp_target = None;
                 direct_history.clear();
                 let dir = match &thread {
-                    Some((id, _, d)) if id == agent.id() => d.clone(),
-                    _ => match (agent.connector().prepare)(&bin, &Server { waldo: &waldo, env: &env }) {
+                    Some((id, _, d)) if id == connector.id => d.clone(),
+                    _ => match (connector.prepare)(&bin, &Server { waldo: &waldo, env: &env }) {
                         Ok(d) => d,
                         Err(why) => {
                             eprintln!("{why}");
@@ -944,22 +949,22 @@ pub fn run(args: &[String]) -> ExitCode {
                         }
                     },
                 };
-                if thread.as_ref().map(|t| t.0.as_str()) != Some(agent.id()) {
+                if thread.as_ref().map(|t| t.0.as_str()) != Some(connector.id) {
                     resume = None;
-                    println!("Waldo runs this on {}, on your {} plan.", agent.name(), agent.plan());
+                    println!("Waldo runs this on {}, on your {} plan.", connector.name, connector.plan);
                 }
-                thread = Some((agent.id().to_string(), bin.clone(), dir.clone()));
+                thread = Some((connector.id.to_string(), bin.clone(), dir.clone()));
                 run_dir = folder.run_dir(&trace_id);
                 traced = trace::begin(
                     &trace_id,
                     &run_dir,
                     with_links(meta, resume.as_deref(), resume.is_some(), prev_trace.as_deref(), trigger.take()),
                 );
-                let run = Run { agent, bin: &bin, server: Server { waldo: &waldo, env: &env }, dir: &dir, say: &say };
+                let run = Run { target: &target, connector, bin: &bin, server: Server { waldo: &waldo, env: &env }, dir: &dir, say: &say };
                 let task = Task { text: &text, resume: resume.as_deref(), model: model.as_deref() };
                 let o = once(&run, &task, thinking, &shared, &session, &mut live);
                 resume = o.session.clone().or(resume);
-                (o, agent.name().to_string())
+                (o, connector.name.to_string())
             }
             Backend::Acp { spec, model, thinking } => {
                 last_direct_agent = None;
@@ -1531,11 +1536,11 @@ pub fn run_loop(args: &[String]) -> ExitCode {
                 )
             }
             Backend::Cli { bin, model, thinking } => {
-                let agent = target.as_agent().unwrap_or(Agent::Claude);
+                let connector = target.connector().unwrap_or(Agent::Claude.connector());
                 last_acp_target = None;
                 let dir = match &thread {
-                    Some((id, _, d)) if id == agent.id() => d.clone(),
-                    _ => match (agent.connector().prepare)(&bin, &Server { waldo: &waldo, env: &env }) {
+                    Some((id, _, d)) if id == connector.id => d.clone(),
+                    _ => match (connector.prepare)(&bin, &Server { waldo: &waldo, env: &env }) {
                         Ok(d) => d,
                         Err(why) => {
                             eprintln!("{why}");
@@ -1544,12 +1549,12 @@ pub fn run_loop(args: &[String]) -> ExitCode {
                         }
                     },
                 };
-                if thread.as_ref().map(|t| t.0.as_str()) != Some(agent.id()) {
+                if thread.as_ref().map(|t| t.0.as_str()) != Some(connector.id) {
                     resume = None;
-                    println!("Waldo loops on {}, on your {} plan.", agent.name(), agent.plan());
+                    println!("Waldo loops on {}, on your {} plan.", connector.name, connector.plan);
                 }
-                thread = Some((agent.id().to_string(), bin.clone(), dir.clone()));
-                let run = Run { agent, bin: &bin, server: Server { waldo: &waldo, env: &env }, dir: &dir, say: &say };
+                thread = Some((connector.id.to_string(), bin.clone(), dir.clone()));
+                let run = Run { target: &target, connector, bin: &bin, server: Server { waldo: &waldo, env: &env }, dir: &dir, say: &say };
                 let use_resume = if opts.resume_thread { resume.as_deref() } else { None };
                 run_dir = folder.run_dir(&trace_id);
                 traced = trace::begin(&trace_id, &run_dir, with_links(meta, use_resume, use_resume.is_some(), None, Some(tick_trigger.clone())));

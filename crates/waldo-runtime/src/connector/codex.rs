@@ -1,7 +1,7 @@
 //! Codex, on the person's ChatGPT plan.
 
 use super::{home, Connector, Login, Turn};
-use crate::harness::{api_key, cut, done_note, for_a_person, instructions, result_text, tool_line, Agent, Ev, Reader, Server, Thinking};
+use crate::harness::{api_key, cut, for_a_person, instructions, result_text, tool_line, Agent, Ev, Reader, Server, Thinking};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -114,18 +114,15 @@ impl Reader {
             }
             "item.started" => match item["type"].as_str().unwrap_or("") {
                 "mcp_tool_call" => {
-                    self.steps += 1;
                     let server = item["server"].as_str().unwrap_or("");
                     let tool = item["tool"].as_str().unwrap_or("tool");
-                    out.push(Ev::Tool(tool_line(&format!("mcp__{server}__{tool}"), &item["arguments"])));
+                    out.push(self.tool(tool_line(&format!("mcp__{server}__{tool}"), &item["arguments"])));
                 }
                 "command_execution" => {
-                    self.steps += 1;
-                    out.push(Ev::Tool(tool_line("Bash", &json!({ "command": item["command"] }))));
+                    out.push(self.tool(tool_line("Bash", &json!({ "command": item["command"] }))));
                 }
                 "web_search" => {
-                    self.steps += 1;
-                    out.push(Ev::Tool(format!("search {}", cut(item["query"].as_str().unwrap_or(""), 80)).trim().to_string()));
+                    out.push(self.tool(format!("search {}", cut(item["query"].as_str().unwrap_or(""), 80)).trim().to_string()));
                 }
                 _ => {}
             },
@@ -148,14 +145,10 @@ impl Reader {
                 "error" => self.error = item["message"].as_str().map(str::to_string),
                 _ => {}
             },
-            "turn.completed" => out.push(Ev::Done {
-                ok: true,
-                note: done_note(self.started.elapsed().as_secs_f64(), self.steps),
-                answer: self.last.clone(),
-            }),
+            "turn.completed" => out.push(self.finished()),
             "turn.failed" => {
                 let why = v["error"]["message"].as_str().unwrap_or("it failed");
-                out.push(Ev::Done { ok: false, note: format!("The run ended early: {}", cut(why, 200)), answer: self.last.clone() });
+                out.push(self.failed(why));
             }
             "error" => self.error = v["message"].as_str().map(str::to_string),
             _ => {}

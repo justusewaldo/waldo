@@ -5,7 +5,9 @@
 //! its own login. Waldo never reads, stores, or passes a login token.
 //!
 //! One [`Connector`] holds all there is to know about one AI, and each file in
-//! `connector/` is one of them.
+//! `connector/` is one of them. To add yours, copy `connector/example.rs` and
+//! put it in [`ADDED`]. An AI that speaks the Agent Client Protocol needs no
+//! code: list it in `~/.waldo/harnesses.json`. See `docs/connectors.md`.
 
 use crate::harness::{Ev, Reader, Server, Task, Thinking};
 use std::path::{Path, PathBuf};
@@ -14,6 +16,16 @@ use std::process::Command;
 pub mod agy;
 pub mod claude;
 pub mod codex;
+#[cfg(test)]
+pub mod example;
+
+/// Connectors that need nothing else in Waldo. Waldo looks for each one's
+/// command, and shows it with the other AIs when it is there and signed in.
+/// It runs when the person picks it.
+pub static ADDED: &[&Connector] = &[
+    #[cfg(test)]
+    &example::CONNECTOR,
+];
 
 /// One AI. Fields left out of yours come from [`Connector::BASE`].
 pub struct Connector {
@@ -144,6 +156,12 @@ impl Connector {
         }
         cmd
     }
+}
+
+/// The connector in [`ADDED`] that goes by this name.
+pub fn added(word: &str) -> Option<&'static Connector> {
+    let word = word.trim().to_lowercase().replace(' ', "-");
+    ADDED.iter().copied().find(|c| c.id == word || c.names.contains(&word.as_str()))
 }
 
 pub(crate) fn home() -> PathBuf {

@@ -22,6 +22,7 @@
 
 use crate::acp::{self, AcpProbeResult, AcpSpec, DiscoveredModel, ThinkingCapability};
 pub use crate::connector::Login;
+use crate::connector::{self, Connector};
 use crate::connector::{home as home_dir, work_dir as default_workdir};
 use crate::env;
 use crate::harness::{Agent, Thinking};
@@ -150,6 +151,11 @@ impl DiscoveredHarness {
             });
         }
         None
+    }
+
+    /// True when Waldo knows how to run a task on it.
+    pub fn runs(&self) -> bool {
+        self.interface == InterfaceKind::Acp || connector::added(&self.id).is_some()
     }
 
     /// Builds an [`AcpSpec`] when this harness speaks ACP.
@@ -341,9 +347,12 @@ pub fn find_binary(name: &str) -> Option<PathBuf> {
 
 /// Runs the AI's own status command, without the API keys a run drops. It
 /// also returns what the command printed.
-#[allow(clippy::disallowed_methods)] // asks the AI's command whether it is signed in
 fn ask_login(agent: Agent, bin: &Path) -> (Login, String) {
-    let c = agent.connector();
+    ask(agent.connector(), bin)
+}
+
+#[allow(clippy::disallowed_methods)] // asks the AI's command whether it is signed in
+fn ask(c: &Connector, bin: &Path) -> (Login, String) {
     if c.status_args.is_empty() {
         return (Login::Unsure, String::new());
     }
@@ -458,6 +467,11 @@ fn compute_fingerprint() -> String {
     ] {
         if let Some(p) = find_binary(name) {
             parts.push(format!("{name}:{}@{}", p.display(), mtime_secs(&p)));
+        }
+    }
+    for c in connector::ADDED {
+        if let Some(p) = c.find() {
+            parts.push(format!("{}:{}@{}", c.id, p.display(), mtime_secs(&p)));
         }
     }
     let cc_dir = home_dir().join(".claude/cache/model-catalog");
@@ -601,13 +615,13 @@ pub fn harness_by_id(id: &str, allow_probe: bool) -> Option<DiscoveredHarness> {
     snap.harnesses.into_iter().find(|h| h.id.eq_ignore_ascii_case(id))
 }
 
-/// Filters dynamically discovered runnable ACP harnesses out of an already
-/// loaded [`DiscoverySnapshot`].
+/// Every AI in the last look that can run and is not one of the built-in
+/// `Agent::ALL` slots: ACP harnesses, and connectors in [`connector::ADDED`].
 pub fn extra_runnable_acp_harnesses_in(snap: &DiscoverySnapshot) -> Vec<DiscoveredHarness> {
     snap.harnesses
         .iter()
         .filter(|h| {
-            h.interface == InterfaceKind::Acp
+            h.runs()
                 && h.ready
                 && Agent::parse(&h.id).is_none()
                 && h.id != "gemini-cli"
@@ -726,6 +740,33 @@ fn harness_from_acp_result(
         aliases,
         models: res.models,
         variant_models: res.variant_models,
+    }
+}
+
+/// A connector in [`connector::ADDED`]: its login decides.
+fn probe_added(c: &'static Connector, bin: PathBuf) -> DiscoveredHarness {
+    let login = ask(c, &bin).0;
+    DiscoveredHarness {
+        id: c.id.to_string(),
+        brand: c.brand.to_string(),
+        name: c.name.to_string(),
+        version: None,
+        interface: InterfaceKind::CliStream,
+        discovery_source: "cli".to_string(),
+        bin: Some(bin.display().to_string()),
+        acp_args: Vec::new(),
+        cwd: None,
+        ready: login.known() != Some(false),
+        signed_in: login.known(),
+        status_error: problem(login),
+        plan: Some(c.plan.to_string()),
+        current_model: None,
+        current_thinking: None,
+        modes: Vec::new(),
+        auth_methods: Vec::new(),
+        aliases: BTreeMap::new(),
+        models: Vec::new(),
+        variant_models: Vec::new(),
     }
 }
 
@@ -1232,7 +1273,14 @@ fn probe_all(now: u64, fingerprint: String) -> DiscoverySnapshot {
         jobs.push(Box::new(move || probe_pi(bin)));
     }
 
-    // 7. Custom user-registered ACP harnesses in `~/.waldo/harnesses.json`
+    // 7. Connectors with a file of their own and no slot in `Agent`
+    for c in connector::ADDED.iter().copied() {
+        if let Some(bin) = c.find() {
+            jobs.push(Box::new(move || probe_added(c, bin)));
+        }
+    }
+
+    // 8. Custom user-registered ACP harnesses in `~/.waldo/harnesses.json`
     for custom in load_custom_harnesses() {
         let Some(bin) = find_binary(&custom.bin) else { continue };
         seen_acp_bins.insert(custom.bin.clone());
@@ -1252,7 +1300,7 @@ fn probe_all(now: u64, fingerprint: String) -> DiscoverySnapshot {
         }));
     }
 
-    // 8. Any standalone `*-acp` binaries on PATH
+    // 9. Any standalone `*-acp` binaries on PATH
     for (bin_name, bin_path) in find_extra_acp_binaries(&seen_acp_bins) {
         let id = bin_name.strip_suffix("-acp").unwrap_or(&bin_name).to_string();
         let brand = id.clone();
@@ -1268,7 +1316,7 @@ fn probe_all(now: u64, fingerprint: String) -> DiscoverySnapshot {
         }));
     }
 
-    // 9. Configured direct HTTP API keys (`GET /v1/models` / `GET /v1beta/models`)
+    // 10. Configured direct HTTP API keys (`GET /v1/models` / `GET /v1beta/models`)
     for agent in Agent::ALL {
         if let Some(api_key) = keys::api_key(agent) {
             jobs.push(Box::new(move || {
@@ -1333,6 +1381,9 @@ fn probe_all(now: u64, fingerprint: String) -> DiscoverySnapshot {
     // Mark degraded if a primary installed ACP harness (like `agy` or `opencode`)
     // failed to emit models, so we retry soon instead of pinning an empty list.
     let degraded = harnesses.iter().any(|h| {
+        if connector::added(&h.id).is_some() {
+            return !h.ready;
+        }
         matches!(h.id.as_str(), "gemini" | "opencode" | "claude" | "codex")
             && (!h.ready || (h.id == "gemini" && h.models.is_empty()))
     });

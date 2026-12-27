@@ -495,6 +495,7 @@ pub enum Backend {
 
 /// A resolved target: either one of the built-in [`Agent`] providers or a
 /// dynamically discovered ACP harness (`~/.waldo/harnesses.json` or `*-acp`).
+/// A connector in [`connector::ADDED`] is found the same way as those.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Target {
     BuiltIn(Agent),
@@ -556,6 +557,14 @@ impl Target {
                     format!("{} · {label} · {}", h.brand, thinking.label())
                 }
             }
+        }
+    }
+
+    /// How to start it and read it, when it runs as a command of its own.
+    pub fn connector(&self) -> Option<&'static Connector> {
+        match self {
+            Target::BuiltIn(a) => Some(a.connector()),
+            Target::Acp(h) => connector::added(&h.id),
         }
     }
 
@@ -697,7 +706,11 @@ pub fn resolve_target(
             let (a, b) = resolve_backend(Some(agent), model_override, thinking_override)?;
             return Ok((Target::BuiltIn(a), b));
         }
-        if let Some(h) = crate::discovery::harness_by_id(&id, false).or_else(|| crate::discovery::harness_by_id(&id, true)) {
+        let added = connector::added(&id);
+        let id = added.map_or(id, |c| c.id.to_string());
+        // A person may have signed in since the last look, so "not ready" is asked again.
+        let last = crate::discovery::harness_by_id(&id, false).filter(|h| h.ready);
+        if let Some(h) = last.or_else(|| crate::discovery::harness_by_id(&id, true)) {
             if !h.ready {
                 return Err(h
                     .status_error
@@ -714,11 +727,19 @@ pub fn resolve_target(
                 let thinking = thinking_override.unwrap_or_else(|| chosen_thinking_for_id(&h.id, Thinking::Off));
                 return Ok((Target::Acp(h), Backend::Acp { spec, model, thinking }));
             }
+            if let (Some(_), Some(bin)) = (added, h.bin.as_deref()) {
+                let model = model_override.map(str::trim).filter(|s| !s.is_empty()).map(str::to_string).or_else(|| chosen_model_for_id(&h.id));
+                let thinking = thinking_override.unwrap_or_else(|| chosen_thinking_for_id(&h.id, Thinking::Off));
+                return Ok((Target::Acp(h.clone()), Backend::Cli { bin: bin.into(), model, thinking }));
+            }
             return Err(format!(
                 "Harness {} uses interface `{}` and does not support ACP execution yet.",
                 h.name,
                 h.interface.as_str()
             ));
+        }
+        if let Some(c) = added {
+            return Err(format!("{} is not on this computer. Get it at {}, and sign in. {ELSE}", c.name, c.install_url));
         }
         return Err(format!(
             "Waldo does not know an AI or ACP harness named {id}. Pick claude, gemini, opencode, codex, grok, groq, openrouter, or run `waldo discover`."
@@ -951,6 +972,22 @@ impl Reader {
         out
     }
 
+    /// A tool call, counted as a step.
+    pub(crate) fn tool(&mut self, line: String) -> Ev {
+        self.steps += 1;
+        Ev::Tool(line)
+    }
+
+    /// The run is over, and its last message is the answer.
+    pub(crate) fn finished(&self) -> Ev {
+        Ev::Done { ok: true, note: done_note(self.started.elapsed().as_secs_f64(), self.steps), answer: self.last.clone() }
+    }
+
+    /// The run is over, and it failed.
+    pub(crate) fn failed(&self, why: &str) -> Ev {
+        Ev::Done { ok: false, note: format!("The run ended early: {}", cut(why, 200)), answer: self.last.clone() }
+    }
+
     /// True once the run has said it is over.
     pub fn done(&self) -> bool {
         self.done
@@ -964,7 +1001,7 @@ impl Reader {
         if !self.done {
             if let Some(why) = self.error.take() {
                 self.done = true;
-                out.push(Ev::Done { ok: false, note: format!("The run ended early: {}", cut(&why, 200)), answer: self.last.clone() });
+                out.push(self.failed(&why));
             }
         }
         out
