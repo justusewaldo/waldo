@@ -1456,7 +1456,7 @@ final class WaldoApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc func about() {
         NSApp.activate(ignoringOtherApps: true)
         NSApp.orderFrontStandardAboutPanel(options: [
-            .credits: NSAttributedString(string: "Hands for every AI on your Mac. justusewaldo.com"),
+            .credits: NSAttributedString(string: "Hands for every AI on your Mac. Free for personal use. Business use needs a paid license for each machine: US$99 a year. Source available, by Veso AI. justusewaldo.com"),
         ])
     }
 }
