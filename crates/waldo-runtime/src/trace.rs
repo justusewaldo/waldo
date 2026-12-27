@@ -1,6 +1,11 @@
 //! LLM traces: what every model saw, said, and did, for usage tracking,
 //! training data, and measuring what Waldo can do.
 //!
+//! Recording is off until the person turns it on with `waldo traces on`, or
+//! `WALDO_TRACE=on`, because a trace holds pictures of their screen. With it
+//! off, a run still leaves its `run.json`, its `transcript.md`, and its line
+//! in the usage ledger. It leaves no `events.jsonl` and no screenshot.
+//!
 //! A trace is one run of one task. It lives in the run's folder in the store,
 //! `~/.waldo/sessions/<session>/runs/<run>/` (see [`crate::store`]), beside
 //! the run's `run.json` and `transcript.md`. The run's id is the same id the
@@ -22,7 +27,6 @@
 //!
 //! API keys, private keys, and Waldo's steering mark are scrubbed from every
 //! line before it is written. Text typed into a password field is masked.
-//! `waldo traces off`, or `WALDO_TRACE=off`, stops recording.
 //!
 //! Three kinds of process write traces. `waldo do` starts each run's trace
 //! and writes the model side. The MCP servers an agent's command line starts
@@ -63,11 +67,11 @@ pub fn usage_path() -> PathBuf {
     store::usage_path()
 }
 
-fn off_file() -> PathBuf {
-    state::dir().join("TRACE_OFF")
+fn on_file() -> PathBuf {
+    state::dir().join("TRACE_ON")
 }
 
-/// True when runs are traced. On unless turned off.
+/// True when runs are recorded in full. Off unless turned on.
 pub fn enabled() -> bool {
     if let Ok(v) = std::env::var("WALDO_TRACE") {
         match v.trim().to_lowercase().as_str() {
@@ -76,16 +80,16 @@ pub fn enabled() -> bool {
             _ => {}
         }
     }
-    !off_file().exists()
+    on_file().exists()
 }
 
 /// Turns tracing on or off across sessions. Returns true if it changed.
 pub fn set_enabled(on: bool, reason: &str) -> bool {
-    let was = !off_file().exists();
+    let was = on_file().exists();
     if on {
-        let _ = fs::remove_file(off_file());
+        let _ = fs::write(on_file(), format!("{} {reason}\n", state::now()));
     } else {
-        let _ = fs::write(off_file(), format!("{} {reason}\n", state::now()));
+        let _ = fs::remove_file(on_file());
     }
     if was != on {
         state::audit(json!({ "event": "traces", "state": if on { "on" } else { "off" }, "reason": reason }));
@@ -279,9 +283,13 @@ struct Target {
     dir: PathBuf,
 }
 
-/// The run `waldo do` is tracing in this process.
+/// The run `waldo do` has in this process.
 struct Active {
     target: Target,
+    /// Events and screenshots go to the run's folder. Off, this process only
+    /// counts what happens, for the run's summary.
+    recording: bool,
+    counts: Counts,
     meta: Value,
     started_ms: u64,
     usage: Usage,
@@ -296,6 +304,7 @@ struct McpSession {
     client: Value,
     folder: Option<store::SessionFolder>,
     target: Option<Target>,
+    counts: Counts,
     started_ms: u64,
 }
 
@@ -316,7 +325,7 @@ fn target() -> Option<Target> {
         return None;
     }
     if let Some(a) = lock(&ACTIVE).as_ref() {
-        return Some(a.target.clone());
+        return a.recording.then(|| a.target.clone());
     }
     if let Some(owner) = std::env::var("WALDO_OWNER").ok().and_then(|v| v.trim().parse::<i64>().ok()) {
         let v: Value = serde_json::from_str(&fs::read_to_string(pointer_path(owner)).ok()?).ok()?;
@@ -327,9 +336,18 @@ fn target() -> Option<Target> {
     session_target()
 }
 
-/// True while this process traces a run of its own.
+/// True while this process records a run of its own.
 pub fn active() -> bool {
-    enabled() && lock(&ACTIVE).is_some()
+    enabled() && lock(&ACTIVE).as_ref().is_some_and(|a| a.recording)
+}
+
+/// Counts one event toward this process's run, or this MCP server's session.
+fn count(kind: &str, data: &Value) {
+    if let Some(a) = lock(&ACTIVE).as_mut() {
+        a.counts.add(kind, data);
+    } else if let Some(s) = lock(&SESSION).as_mut() {
+        s.counts.add(kind, data);
+    }
 }
 
 /// This process's trace id, when it traces a run of its own.
@@ -337,12 +355,21 @@ pub fn active_id() -> Option<String> {
     lock(&ACTIVE).as_ref().map(|a| a.target.id.clone())
 }
 
-/// Starts the trace of one run in this process, in the run's folder. `meta`
-/// says what the run is: the task, the AI, the model, and the rest. False
-/// when tracing is off.
+/// Starts one run in this process, in the run's folder. `meta` says what the
+/// run is: the task, the AI, the model, and the rest. With recording off it
+/// only counts, so [`finish`] can still say what the run used.
 pub fn begin(id: &str, dir: &Path, meta: Value) -> bool {
     if !enabled() {
-        return false;
+        *lock(&ACTIVE) = Some(Active {
+            target: Target { id: id.to_string(), dir: dir.to_path_buf() },
+            recording: false,
+            counts: Counts::default(),
+            meta,
+            started_ms: now_ms(),
+            usage: Usage::default(),
+            cli: CliUsage::default(),
+        });
+        return true;
     }
     if fs::DirBuilder::new().recursive(true).mode(0o700).create(dir).is_err() {
         return false;
@@ -360,6 +387,8 @@ pub fn begin(id: &str, dir: &Path, meta: Value) -> bool {
     let started_ms = now_ms();
     *lock(&ACTIVE) = Some(Active {
         target: target.clone(),
+        recording: true,
+        counts: Counts::default(),
         meta: meta.clone(),
         started_ms,
         usage: Usage::default(),
@@ -380,6 +409,7 @@ pub fn begin(id: &str, dir: &Path, meta: Value) -> bool {
 /// Writes one event to wherever this process traces now. Does nothing when
 /// nothing is traced.
 pub fn event(kind: &str, data: Value) {
+    count(kind, &data);
     if let Some(t) = target() {
         write_event(&t, kind, data);
     }
@@ -389,12 +419,13 @@ pub fn event(kind: &str, data: Value) {
 /// screenshots moved to files, and its usage counted.
 pub fn cli_line(line: &str) {
     let line = line.trim();
-    if line.is_empty() || !active() {
+    if line.is_empty() {
         return;
     }
     let v: Value = serde_json::from_str(line).unwrap_or_else(|_| Value::String(line.to_string()));
-    if let Some(a) = lock(&ACTIVE).as_mut() {
-        a.cli.observe(&v);
+    match lock(&ACTIVE).as_mut() {
+        Some(a) => a.cli.observe(&v),
+        None => return,
     }
     event("cli", json!({ "line": v }));
 }
@@ -410,6 +441,14 @@ pub fn add_usage(u: &Usage) {
 /// typed into a password field is masked here and everywhere in the trace.
 #[allow(clippy::too_many_arguments)]
 pub fn tool(tool: &str, args: &Value, text: &str, is_error: bool, image: Option<&[u8]>, ms: u64, hidden: bool, steers: &[String]) {
+    let mut seen = json!({ "tool": tool, "ok": !is_error, "text": text, "took_ms": ms });
+    if image.is_some() {
+        seen["image"] = json!(true);
+    }
+    count("tool", &seen);
+    if !steers.is_empty() {
+        count("human.steer", &json!({ "notes": steers }));
+    }
     let Some(t) = target() else { return };
     let mut args = args.clone();
     let mut typed_secret: Option<String> = None;
@@ -445,11 +484,24 @@ pub fn tool(tool: &str, args: &Value, text: &str, is_error: bool, image: Option<
 /// ledger. Returns the summary.
 pub fn finish(outcome: Value) -> Option<Value> {
     let a = lock(&ACTIVE).take()?;
+    sweep_shots();
     let _ = fs::remove_file(pointer_path(i64::from(std::process::id())));
     let mut usage = a.usage.clone();
     usage.add(&a.cli.total());
-    write_event(&a.target, "run.end", json!({ "outcome": outcome, "usage": usage.to_json() }));
-    let summary = summarize(&a.target, &a.meta, &outcome, &usage, a.started_ms);
+    let mut counts = a.counts;
+    if a.recording {
+        write_event(&a.target, "run.end", json!({ "outcome": outcome, "usage": usage.to_json() }));
+        counts = Counts::read(&a.target);
+    } else if counts.by_tool.is_empty() {
+        // An agent's command line runs the tools in a process of its own. With
+        // recording off, what it printed says how many it called.
+        let said = outcome["steps"].as_u64().unwrap_or(0);
+        if said > 0 {
+            counts.by_tool.insert("all".into(), said);
+        }
+        counts.errors = outcome["tool_errors"].as_u64().unwrap_or(0);
+    }
+    let summary = summarize(&a.target, &a.meta, &outcome, &usage, a.started_ms, &counts);
     write_summary(&a.target, &summary);
     Some(summary)
 }
@@ -459,10 +511,11 @@ pub fn finish(outcome: Value) -> Option<Value> {
 /// This process is an MCP server. Unless a `waldo do` owns it, its session
 /// gets a folder of its own, made at its first tool call.
 pub fn mcp_start() {
+    sweep_shots();
     if std::env::var_os("WALDO_OWNER").is_some() {
         return;
     }
-    *lock(&SESSION) = Some(McpSession { client: Value::Null, folder: None, target: None, started_ms: now_ms() });
+    *lock(&SESSION) = Some(McpSession { client: Value::Null, folder: None, target: None, counts: Counts::default(), started_ms: now_ms() });
 }
 
 /// The app on the other end, from `initialize`.
@@ -509,11 +562,18 @@ fn session_target() -> Option<Target> {
 pub fn mcp_end() {
     let mut g = lock(&SESSION);
     let Some(s) = g.as_mut() else { return };
-    let Some(t) = s.target.clone() else { return };
     let outcome = json!({ "ok": true, "note": "The MCP session ended." });
-    write_event(&t, "run.end", json!({ "outcome": outcome }));
     let meta = json!({ "mode": "mcp", "runner": s.client["client"]["name"], "task": "" });
-    let summary = summarize(&t, &meta, &outcome, &Usage::default(), s.started_ms);
+    let Some(t) = s.target.clone() else {
+        // Not recorded: the session still counts in the usage ledger.
+        if !s.counts.by_tool.is_empty() {
+            let t = Target { id: store::new_id(s.started_ms / 1000, "mcp"), dir: PathBuf::new() };
+            write_ledger(&t.id, &summarize(&t, &meta, &outcome, &Usage::default(), s.started_ms, &s.counts));
+        }
+        return;
+    };
+    write_event(&t, "run.end", json!({ "outcome": outcome }));
+    let summary = summarize(&t, &meta, &outcome, &Usage::default(), s.started_ms, &Counts::read(&t));
     write_summary(&t, &summary);
     if let Some(folder) = s.folder.as_mut() {
         folder.add_run(store::run_entry(&t.id, &summary));
@@ -574,10 +634,13 @@ fn write_summary(t: &Target, summary: &Value) {
     // The summary joins what the run's `run.json` already holds.
     let scrubbed = serde_json::from_str::<Value>(&scrub_text(&summary.to_string())).unwrap_or_else(|_| summary.clone());
     store::merge_json(&t.dir.join("run.json"), &scrubbed);
-    let s = summary;
+    write_ledger(&t.id, summary);
+}
+
+fn write_ledger(id: &str, s: &Value) {
     let ledger = json!({
         "ts": s["started"],
-        "id": t.id,
+        "id": id,
         "session": s["session"],
         "task": crate::harness::cut(s["task"].as_str().unwrap_or(""), 160),
         "agent": s["agent"],
@@ -609,6 +672,21 @@ fn write_summary(t: &Target, summary: &Value) {
 }
 
 // ---- screenshots ----------------------------------------------------------
+
+/// A screenshot is a file in the state folder's `tmp` for the moment it takes
+/// to read it. A process that is ended in that moment leaves it behind, so the
+/// end of every run, and the start of every server, removes such files.
+pub fn sweep_shots() {
+    let old = SystemTime::now() - std::time::Duration::from_secs(600);
+    for e in fs::read_dir(state::tmp_dir()).into_iter().flatten().flatten() {
+        let name = e.file_name().to_string_lossy().to_string();
+        let Some(pid) = name.strip_prefix("shot-").or(name.strip_prefix("zoom-")).map(|r| r.split('-').next().unwrap_or("").parse::<i32>().unwrap_or(0)) else { continue };
+        let stale = e.metadata().and_then(|m| m.modified()).is_ok_and(|m| m < old);
+        if stale || !crate::session::alive(pid) {
+            let _ = fs::remove_file(e.path());
+        }
+    }
+}
 
 fn fnv(bytes: &[u8]) -> u64 {
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
@@ -849,62 +927,84 @@ fn dir_size(p: &Path) -> u64 {
         .sum()
 }
 
-/// Reads a trace's events back into a summary: what the run did, what it
-/// used, and where the person stepped in.
-fn summarize(t: &Target, meta: &Value, outcome: &Value, usage: &Usage, started_ms: u64) -> Value {
-    let text = fs::read_to_string(t.dir.join("events.jsonl")).unwrap_or_default();
-    let mut by_tool: BTreeMap<String, u64> = BTreeMap::new();
-    let (mut errors, mut verified, mut shots, mut tool_ms) = (0u64, 0u64, 0u64, 0u64);
-    let (mut llm_calls, mut llm_errors, mut llm_ms) = (0u64, 0u64, 0u64);
-    let (mut pauses, mut plays, mut stops, mut steers) = (0u64, 0u64, 0u64, 0u64);
-    let mut gates: BTreeMap<String, u64> = BTreeMap::new();
-    let mut messages: HashSet<String> = HashSet::new();
-    let mut events = 0u64;
-    let mut last_ms = started_ms;
-    for line in text.lines() {
-        let Ok(v) = serde_json::from_str::<Value>(line) else { continue };
-        events += 1;
-        if let Some(t) = v["t"].as_u64() {
-            last_ms = last_ms.max(t);
+/// What happened in a run, counted from its events: in memory as they come, or
+/// from `events.jsonl`, which also has what the run's MCP servers did.
+#[derive(Default)]
+struct Counts {
+    by_tool: BTreeMap<String, u64>,
+    errors: u64,
+    verified: u64,
+    shots: u64,
+    tool_ms: u64,
+    llm_calls: u64,
+    llm_errors: u64,
+    llm_ms: u64,
+    messages: HashSet<String>,
+    pauses: u64,
+    plays: u64,
+    stops: u64,
+    steers: u64,
+    gates: BTreeMap<String, u64>,
+    events: u64,
+    last_ms: u64,
+}
+
+impl Counts {
+    fn read(t: &Target) -> Counts {
+        let mut c = Counts::default();
+        for line in fs::read_to_string(t.dir.join("events.jsonl")).unwrap_or_default().lines() {
+            let Ok(v) = serde_json::from_str::<Value>(line) else { continue };
+            c.add(v["kind"].as_str().unwrap_or(""), &v);
+            c.events += 1;
         }
-        match v["kind"].as_str().unwrap_or("") {
+        c
+    }
+
+    fn add(&mut self, kind: &str, v: &Value) {
+        self.last_ms = self.last_ms.max(v["t"].as_u64().unwrap_or(0));
+        match kind {
             "tool" => {
-                *by_tool.entry(v["tool"].as_str().unwrap_or("?").to_string()).or_insert(0) += 1;
+                *self.by_tool.entry(v["tool"].as_str().unwrap_or("?").to_string()).or_insert(0) += 1;
                 if v["ok"] == false {
-                    errors += 1;
+                    self.errors += 1;
                 }
                 if v["text"].as_str().is_some_and(|t| t.contains("Verified")) {
-                    verified += 1;
+                    self.verified += 1;
                 }
                 if v.get("image").is_some() {
-                    shots += 1;
+                    self.shots += 1;
                 }
-                tool_ms += v["took_ms"].as_u64().unwrap_or(0);
+                self.tool_ms += v["took_ms"].as_u64().unwrap_or(0);
             }
             "llm.response" => {
-                llm_calls += 1;
-                llm_ms += v["took_ms"].as_u64().unwrap_or(0);
+                self.llm_calls += 1;
+                self.llm_ms += v["took_ms"].as_u64().unwrap_or(0);
             }
-            "llm.error" => llm_errors += 1,
+            "llm.error" => self.llm_errors += 1,
             "cli" if v["line"]["type"] == "assistant" => {
                 if let Some(id) = v["line"]["message"]["id"].as_str() {
-                    messages.insert(id.to_string());
+                    self.messages.insert(id.to_string());
                 }
             }
             // Claude Code reports the time its model calls took on its last line.
-            "cli" if v["line"]["type"] == "result" => llm_ms += v["line"]["duration_api_ms"].as_u64().unwrap_or(0),
+            "cli" if v["line"]["type"] == "result" => self.llm_ms += v["line"]["duration_api_ms"].as_u64().unwrap_or(0),
             "human" => match v["action"].as_str().unwrap_or("") {
-                "pause" => pauses += 1,
-                "play" => plays += 1,
-                "stop" => stops += 1,
+                "pause" => self.pauses += 1,
+                "play" => self.plays += 1,
+                "stop" => self.stops += 1,
                 _ => {}
             },
-            "human.steer" => steers += v["notes"].as_array().map(|n| n.len() as u64).unwrap_or(1),
-            "human.gate" => *gates.entry(v["answer"].as_str().unwrap_or("?").to_string()).or_insert(0) += 1,
+            "human.steer" => self.steers += v["notes"].as_array().map(|n| n.len() as u64).unwrap_or(1),
+            "human.gate" => *self.gates.entry(v["answer"].as_str().unwrap_or("?").to_string()).or_insert(0) += 1,
             _ => {}
         }
     }
-    let calls: u64 = by_tool.values().sum();
+}
+
+/// A run's summary: what it did, what it used, and where the person stepped in.
+fn summarize(t: &Target, meta: &Value, outcome: &Value, usage: &Usage, started_ms: u64, c: &Counts) -> Value {
+    // Only recorded events carry a time. Without them, the run ends now.
+    let last_ms = if c.last_ms == 0 { now_ms() } else { c.last_ms };
     json!({
         "id": t.id,
         "session": session_of(&t.dir),
@@ -921,10 +1021,11 @@ fn summarize(t: &Target, meta: &Value, outcome: &Value, usage: &Usage, started_m
         "ms": last_ms.saturating_sub(started_ms),
         "outcome": outcome,
         "usage": usage.to_json(),
-        "tools": { "calls": calls, "by_tool": by_tool, "errors": errors, "verified": verified, "screenshots": shots, "ms": tool_ms },
-        "llm": { "calls": llm_calls.max(messages.len() as u64).max(usage.calls), "errors": llm_errors, "ms": llm_ms },
-        "human": { "pauses": pauses, "plays": plays, "stops": stops, "steers": steers, "gates": gates },
-        "events": events,
+        "tools": { "calls": c.by_tool.values().sum::<u64>(), "by_tool": c.by_tool, "errors": c.errors, "verified": c.verified, "screenshots": c.shots, "ms": c.tool_ms },
+        "llm": { "calls": c.llm_calls.max(c.messages.len() as u64).max(usage.calls), "errors": c.llm_errors, "ms": c.llm_ms },
+        "human": { "pauses": c.pauses, "plays": c.plays, "stops": c.stops, "steers": c.steers, "gates": c.gates },
+        "recorded": c.events > 0,
+        "events": c.events,
         "bytes": dir_size(&t.dir),
     })
 }
@@ -943,7 +1044,7 @@ pub fn summary_of(id: &str) -> Option<Value> {
     let first = text.lines().next().and_then(|l| serde_json::from_str::<Value>(l).ok()).unwrap_or(Value::Null);
     let started = first["t"].as_u64().unwrap_or(0);
     let t = Target { id: id.to_string(), dir };
-    Some(summarize(&t, &first, &json!({ "ok": null, "note": "The run ended without a summary." }), &Usage::default(), started))
+    Some(summarize(&t, &first, &json!({ "ok": null, "note": "The run ended without a summary." }), &Usage::default(), started, &Counts::read(&t)))
 }
 
 /// Every run, newest first.
@@ -1036,7 +1137,7 @@ fn absolute_refs(v: &mut Value, dir: &Path) {
     }
 }
 
-/// Writes every trace started on or after `since` (a `YYYY-MM-DD` day, UTC)
+/// Writes every recorded run started on or after `since` (a `YYYY-MM-DD` day, UTC)
 /// as one JSON line each: its summary and its events in order, with
 /// screenshots by full path. Returns how many traces went in.
 pub fn export(since: Option<&str>, out: &Path) -> Result<usize, String> {
@@ -1045,7 +1146,7 @@ pub fn export(since: Option<&str>, out: &Path) -> Result<usize, String> {
     let mut list = ids();
     list.reverse();
     for id in list {
-        let Some(dir) = dir_for(&id) else { continue };
+        let Some(dir) = dir_for(&id).filter(|d| d.join("events.jsonl").is_file()) else { continue };
         let Some(summary) = summary_of(&id) else { continue };
         let day = summary["started"].as_str().unwrap_or("").get(..10).unwrap_or("").to_string();
         if since.is_some_and(|s| day.as_str() < s) {
@@ -1198,6 +1299,7 @@ mod tests {
         std::env::remove_var("WALDO_DATA");
         std::env::remove_var("WALDO_TRACE");
         std::env::remove_var("WALDO_OWNER");
+        assert!(set_enabled(true, "a test"));
         assert!(enabled());
         let mut session = store::SessionFolder::new("box", json!({}));
         let run_dir = session.run_dir("20261210-000000-abc123");
@@ -1242,11 +1344,65 @@ mod tests {
         let shot = rec["events"].as_array().unwrap().iter().find(|e| e["kind"] == "tool").unwrap()["image"].as_str().unwrap().to_string();
         assert!(Path::new(&shot).is_file(), "an exported screenshot is a real path: {shot}");
 
-        assert!(set_enabled(false, "a test"));
-        assert!(!begin("20261210-000001-def456", &session.run_dir("20261210-000001-def456"), json!({})), "off means off");
-        assert!(set_enabled(true, "a test"));
         assert_eq!(drop_trace(&dir) > 0, true);
         assert!(!dir.join("events.jsonl").exists() && dir.join("run.json").exists(), "a dropped trace keeps its record");
+        drop(session);
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn with_recording_off_a_run_keeps_its_counts_and_no_screenshot() {
+        let _turn = state::TEST_HOME.lock().unwrap_or_else(|e| e.into_inner());
+        let home = std::env::temp_dir().join(format!("waldo-trace-off-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&home);
+        std::env::set_var("WALDO_HOME", &home);
+        std::env::remove_var("WALDO_DATA");
+        std::env::remove_var("WALDO_TRACE");
+        std::env::remove_var("WALDO_OWNER");
+        assert!(!enabled(), "recording starts off");
+
+        // A screenshot that a process left when it was ended.
+        let left = state::tmp_dir().join("shot-999999-0-out.jpg");
+        fs::write(&left, jpeg()).unwrap();
+        let mut session = store::SessionFolder::new("box", json!({}));
+        let id = "20261210-000000-abc123";
+        let run_dir = session.run_dir(id);
+        begin(id, &run_dir, json!({ "task": "log in", "agent": "claude", "runner": "Claude Code", "model": "opus" }));
+        assert!(!pointer_path(i64::from(std::process::id())).exists(), "no MCP server is told to record");
+        cli_line(r#"{"type":"assistant","message":{"id":"m1","usage":{"input_tokens":12,"output_tokens":3}}}"#);
+        event("human", json!({ "action": "pause", "reason": "esc" }));
+        cli_line(r#"{"type":"result","subtype":"success","total_cost_usd":0.5,"num_turns":2,"usage":{"input_tokens":50,"output_tokens":20}}"#);
+        let s = finish(json!({ "ok": true, "steps": 7, "tool_errors": 1 })).expect("a run that is not recorded still ends with a summary");
+        assert_eq!((s["usage"]["input"].as_u64(), s["usage"]["cost_usd"].as_f64()), (Some(50), Some(0.5)));
+        assert_eq!((s["tools"]["calls"].as_u64(), s["tools"]["errors"].as_u64()), (Some(7), Some(1)));
+        assert_eq!((s["human"]["pauses"].as_u64(), s["recorded"].as_bool()), (Some(1), Some(false)));
+        assert_eq!(usage_report(1)["by_model"]["Claude Code · opus"]["tool_calls"], 7, "`waldo usage` still counts it");
+        assert_eq!(summary_of(id).unwrap()["task"], "log in", "`waldo traces show` still finds it");
+
+        // Waldo's own runner calls the tools in this process.
+        let id = "20261210-000001-def456";
+        begin(id, &session.run_dir(id), json!({ "task": "look", "runner": "Gemini API", "model": "flash" }));
+        tool("see", &json!({}), "front app: Notes", false, Some(&jpeg()[..]), 40, false, &[]);
+        let s = finish(json!({ "ok": true, "steps": 1 })).unwrap();
+        assert_eq!((s["tools"]["by_tool"]["see"].as_u64(), s["tools"]["screenshots"].as_u64()), (Some(1), Some(1)));
+
+        // Another app's AI: no folder, and one line in the ledger.
+        mcp_start();
+        tool("see", &json!({}), "front app: Notes", false, Some(&jpeg()[..]), 40, false, &[]);
+        mcp_end();
+        *lock(&SESSION) = None;
+        assert_eq!(usage_lines(1).len(), 3);
+        assert_eq!(store::session_ids(), vec![session.id.clone()]);
+
+        fn files(dir: &Path, out: &mut Vec<PathBuf>) {
+            for e in fs::read_dir(dir).unwrap().flatten() {
+                if e.path().is_dir() { files(&e.path(), out) } else { out.push(e.path()) }
+            }
+        }
+        let mut all = Vec::new();
+        files(&home, &mut all);
+        assert!(!all.iter().any(|f| f.ends_with("events.jsonl")), "{all:?}");
+        assert!(!all.iter().any(|f| image_ext(&fs::read(f).unwrap()).is_some()), "no picture is left anywhere: {all:?}");
         drop(session);
         let _ = fs::remove_dir_all(&home);
     }

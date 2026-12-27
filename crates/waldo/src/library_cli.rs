@@ -252,12 +252,13 @@ pub fn traces_cmd(args: &[String]) -> ExitCode {
     match args.first().map(String::as_str) {
         Some("on") => {
             trace::set_enabled(true, "waldo traces on");
-            println!("Traces: ON. Every run is recorded in {}.", trace::root().display());
+            println!("Traces: ON. Every run is recorded in full, with its screenshots, in {}. `waldo traces off` stops it.", trace::root().display());
             ExitCode::SUCCESS
         }
         Some("off") => {
             trace::set_enabled(false, "waldo traces off");
-            println!("Traces: off. Runs are not recorded. `waldo traces on` turns them back on.");
+            println!("Traces: off. Waldo keeps no screenshots and no full records. Each run keeps its task, steps, answer, and usage.");
+            println!("What was recorded before stays. `waldo traces prune --days 0` removes it.");
             ExitCode::SUCCESS
         }
         Some("status") => {
@@ -341,9 +342,9 @@ pub fn traces_cmd(args: &[String]) -> ExitCode {
             let n = args.first().and_then(|a| a.parse::<usize>().ok()).unwrap_or(20);
             let ids = trace::ids();
             if ids.is_empty() {
-                println!("No traces yet. Every task Waldo runs is recorded in {}.", trace::root().display());
+                println!("No runs yet. Each task Waldo runs leaves its record in {}.", trace::root().display());
                 if !trace::enabled() {
-                    println!("Traces are off. `waldo traces on` turns them on.");
+                    println!("Full traces, with screenshots, are off. `waldo traces on` turns them on.");
                 }
                 return ExitCode::SUCCESS;
             }

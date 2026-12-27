@@ -67,15 +67,17 @@ waldo: hands for every AI on this Mac
   waldo transcript [ID]     Save a task as Markdown in its run folder in ~/.waldo.
   waldo workflow            List saved workflows. save NAME -- TASK, run NAME, delete NAME.
   waldo sessions [N]        List session folders in ~/.waldo, each with its runs.
-  waldo traces [N]          List LLM traces: every model call, tool call, and intervention.
-                            on|off, show ID, path, export [--since DAY] [OUT], prune --days N.
+  waldo traces [N]          List runs. on|off records each one in full: every model call, tool call,
+                            and screenshot. It starts off. show ID, path, export [--since DAY] [OUT],
+                            prune --days N removes the full records and keeps the rest.
   waldo usage [--days N]    Tokens, cost, time, and success rate by AI and model.
   waldo call TOOL [JSON]    Run one tool. Add --image PATH to save the screenshot.
   waldo policy              Print the gate policy in force, as JSON.
   waldo log [N]             Print the last N lines of the audit log. Default 20.
   waldo windows             List the windows on screen with their ids.
 
-Records: everything Waldo has done lives in ~/.waldo, one folder per session, run, and workflow.
+Records: what Waldo has done lives in ~/.waldo, one folder per session, run, and workflow.
+Screenshots are kept only after `waldo traces on`.
 
 To stop Waldo: press esc or Pause, then Stop, or run `waldo stop`. With `waldo edge on`
 or `waldo corner on`, pushing the pointer into the right edge or the top-left corner stops him too.";

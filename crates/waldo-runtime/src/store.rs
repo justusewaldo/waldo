@@ -12,8 +12,8 @@
 //!     runs/<id>/         one folder per run
 //!       run.json         the task, the answer, every step, usage, and outcome
 //!       transcript.md    the run, written out to read
-//!       events.jsonl     the full trace: model calls, tool calls, and the person
-//!       shots/           the screenshots the model saw
+//!       events.jsonl     the full trace, only with `waldo traces on`
+//!       shots/           the screenshots the model saw, only with `waldo traces on`
 //!   workflows/<name>/    one folder per saved workflow
 //!     workflow.json      its name and task
 //!     runs.jsonl         every time it ran
@@ -52,6 +52,8 @@ Everything Waldo has done lives here, one folder per thing.
     - `transcript.md`: the run, written out to read.
     - `events.jsonl`: the full trace. Every model call, every tool call, and every time you stepped in.
     - `shots/`: the screenshots the model saw.
+
+      Waldo keeps these last two only after you run `waldo traces on`. `waldo traces off` stops it.
 - `workflows/`: one folder per saved workflow.
   - `workflow.json`: its name and task.
   - `runs.jsonl`: every time it ran.

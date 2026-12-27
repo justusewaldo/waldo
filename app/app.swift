@@ -24,7 +24,7 @@ let pauseFile = state.appendingPathComponent("PAUSE").path
 let bypassFile = state.appendingPathComponent("BYPASS").path
 let cornerOnFile = state.appendingPathComponent("CORNER_ON").path
 let edgeOnFile = state.appendingPathComponent("EDGE_ON").path
-let traceOffFile = state.appendingPathComponent("TRACE_OFF").path
+let traceOnFile = state.appendingPathComponent("TRACE_ON").path
 let logDir = home.appendingPathComponent("Library/Logs/Waldo")
 /// Everything Waldo has done, one folder per session, run, and workflow, as
 /// Claude Code keeps ~/.claude. WALDO_DATA moves it.
@@ -44,7 +44,7 @@ func paused() -> Bool { FileManager.default.fileExists(atPath: pauseFile) }
 func bypassed() -> Bool { FileManager.default.fileExists(atPath: bypassFile) }
 func cornerStopOn() -> Bool { FileManager.default.fileExists(atPath: cornerOnFile) }
 func edgeStopOn() -> Bool { FileManager.default.fileExists(atPath: edgeOnFile) }
-func tracesOn() -> Bool { !FileManager.default.fileExists(atPath: traceOffFile) }
+func tracesOn() -> Bool { FileManager.default.fileExists(atPath: traceOnFile) }
 
 /// A saved workflow, as `waldo workflow` keeps it: a folder in
 /// ~/.waldo/workflows with its workflow.json.
@@ -647,8 +647,9 @@ final class WaldoApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     let settingsItem = NSMenuItem(title: "Settings", action: nil, keyEquivalent: "")
     let cornerItem = NSMenuItem(title: "Stop at Top-Left Corner", action: #selector(toggleCorner), keyEquivalent: "")
     let edgeItem = NSMenuItem(title: "Stop at Right Edge", action: #selector(toggleEdge), keyEquivalent: "")
-    /// Every run recorded: model calls, tool calls, and what the person did.
-    let tracesItem = NSMenuItem(title: "Record AI Traces", action: #selector(toggleTraces), keyEquivalent: "")
+    /// Off by default. On, every run is recorded in full: model calls, tool
+    /// calls, screenshots, and what the person did.
+    let tracesItem = NSMenuItem(title: "Keep Screenshots and Full Run Records", action: #selector(toggleTraces), keyEquivalent: "")
     /// Saved workflows, one click each.
     let workflowsItem = NSMenuItem(title: "Workflows", action: nil, keyEquivalent: "")
     /// The switches as last seen, so the menu bar glove shows them.
@@ -822,7 +823,7 @@ final class WaldoApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         settings.addItem(always)
         settings.addItem(.separator())
         tracesItem.target = self
-        tracesItem.toolTip = "Record every model call, tool call, and screenshot of each run in its folder in ~/.waldo, with its token usage, for analysis and training."
+        tracesItem.toolTip = "Keep every model call, tool call, and screenshot of each run in its folder in ~/.waldo. With this off, a run keeps its task, steps, answer, and usage."
         settings.addItem(tracesItem)
         settings.addItem(NSMenuItem(title: "Save Last Transcript", action: #selector(saveTranscript), keyEquivalent: ""))
         settings.addItem(NSMenuItem(title: "Show Activity Log", action: #selector(showLog), keyEquivalent: ""))
