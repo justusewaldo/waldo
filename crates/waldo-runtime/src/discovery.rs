@@ -292,6 +292,10 @@ fn search_dirs() -> Vec<PathBuf> {
             dirs.push(extra);
         }
     }
+    // A test must not start an AI that is on a developer's own computer.
+    if cfg!(test) {
+        dirs.retain(|d| d.starts_with(std::env::temp_dir()));
+    }
     dirs
 }
 
@@ -594,7 +598,7 @@ pub fn discover(force_refresh: bool) -> DiscoverySnapshot {
         }
     }
 
-    let snap = probe_all(state::unix_seconds(), fp);
+    let snap = probe_all(force_refresh, state::unix_seconds(), fp);
     save_cache(&snap);
     snap
 }
@@ -645,7 +649,7 @@ pub fn snapshot(allow_probe: bool) -> Option<DiscoverySnapshot> {
 /// Looks up one discovered harness by provider ID (`"claude"`, `"gemini"`,
 /// `"opencode"`, `"codex"`, or custom ACP harness ID).
 pub fn harness_by_id(id: &str, allow_probe: bool) -> Option<DiscoveredHarness> {
-    let snap = snapshot(allow_probe)?;
+    let snap = if allow_probe { discover(true) } else { load_cached()? };
     snap.harnesses.into_iter().find(|h| h.id.eq_ignore_ascii_case(id))
 }
 
@@ -1245,7 +1249,12 @@ pub fn parse_http_models(agent: Agent, body: &Value) -> Vec<DiscoveredModel> {
     out
 }
 
-fn probe_all(now: u64, fingerprint: String) -> DiscoverySnapshot {
+/// `all` is for a person who asked with `waldo discover --refresh`. Without it,
+/// only Claude Code, Antigravity, the AI they picked, and those they listed are
+/// started: another company's program may use the network and write files.
+fn probe_all(all: bool, now: u64, fingerprint: String) -> DiscoverySnapshot {
+    let picked = crate::harness::chosen_id();
+    let wanted = |id: &str| all || picked.as_deref() == Some(id);
     let mut jobs: Vec<Box<dyn FnOnce() -> DiscoveredHarness + Send>> = Vec::new();
     let mut seen_acp_bins: HashSet<String> = HashSet::from([
         "claude-agent-acp".to_string(),
@@ -1264,7 +1273,7 @@ fn probe_all(now: u64, fingerprint: String) -> DiscoverySnapshot {
     }
 
     // 3. OpenCode (`opencode acp --cwd <dir>`): full native ACP discovery and execution
-    if let Some(bin) = Agent::OpenCode.find() {
+    if let Some(bin) = Agent::OpenCode.find().filter(|_| wanted("opencode")) {
         let cwd = default_workdir();
         jobs.push(Box::new(move || {
             let cwd_arg = cwd.display().to_string();
@@ -1285,12 +1294,12 @@ fn probe_all(now: u64, fingerprint: String) -> DiscoverySnapshot {
     }
 
     // 4. Codex (`codex-acp` if installed, else `codex login status`)
-    if let Some(bin) = Agent::Codex.find() {
+    if let Some(bin) = Agent::Codex.find().filter(|_| wanted("codex")) {
         jobs.push(Box::new(move || probe_codex(bin)));
     }
 
     // 5. Standalone Gemini CLI (`gemini --acp`): probed via ACP so status is honest
-    if let Some(bin) = find_binary("gemini") {
+    if let Some(bin) = find_binary("gemini").filter(|_| all) {
         let cwd = default_workdir();
         jobs.push(Box::new(move || {
             probe_acp_harness(
@@ -1310,7 +1319,7 @@ fn probe_all(now: u64, fingerprint: String) -> DiscoverySnapshot {
     }
 
     // 6. Pi (`pi --mode rpc`): structured RPC discovery
-    if let Some(bin) = find_binary("pi") {
+    if let Some(bin) = find_binary("pi").filter(|_| all) {
         jobs.push(Box::new(move || probe_pi(bin)));
     }
 
@@ -1348,6 +1357,9 @@ fn probe_all(now: u64, fingerprint: String) -> DiscoverySnapshot {
     for (bin_name, bin_path) in find_extra_acp_binaries(&seen_acp_bins) {
         // `grok-acp` keeps its whole name: Waldo has a Grok already.
         let id = Some(bin_name.strip_suffix("-acp").unwrap_or(&bin_name)).filter(|s| Agent::parse(s).is_none()).unwrap_or(&bin_name).to_string();
+        if !wanted(&id) {
+            continue;
+        }
         let brand = id.clone();
         let cwd = default_workdir();
         jobs.push(Box::new(move || {
