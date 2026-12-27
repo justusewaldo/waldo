@@ -1,9 +1,13 @@
 //! The one place Waldo talks to Google's Gemini API.
 //!
-//! Google is Waldo's default AI. Everything about it lives here: the model
-//! every call uses unless the person picks another, how a request is built,
-//! how its stream is read back, what a failure means, and what a call costs.
-//! The rest of Waldo sees a [`Reply`] or a [`Fault`].
+//! It is used only with a Gemini API key the person brought themselves, and
+//! that key's account pays for it. Waldo ships no key, and needs none: with no
+//! key, tasks run on the person's own Claude Code or Antigravity login.
+//!
+//! Everything about the API lives here: the model every call uses unless the
+//! person picks another, how a request is built, how its stream is read back,
+//! what a failure means, and what a call costs. The rest of Waldo sees a
+//! [`Reply`] or a [`Fault`].
 //!
 //! Rules this file depends on, checked against the live API on 27 December
 //! 2026:
@@ -25,7 +29,8 @@ use std::process::{Command, Stdio};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
-/// The model every Google call runs on, unless the person picks another.
+/// The model a call with the person's own Gemini key runs on, unless they pick
+/// another.
 pub const MODEL: &str = "gemini-4-neon";
 
 /// The models Waldo offers on Google, best fit first: id, name, and a note.
@@ -132,7 +137,7 @@ pub struct Reply {
 pub enum Why {
     /// The key is missing, wrong, or not allowed.
     Key,
-    /// The project is out of money, or at its spend cap.
+    /// The key's own account is out of credit, or at a limit its owner set.
     Cap,
     /// Too many calls for now. A short wait helps.
     Busy,
@@ -163,9 +168,9 @@ impl Fault {
     pub fn for_a_person(&self) -> String {
         let said = crate::harness::cut(&self.message, 160);
         match self.why {
-            Why::Key => format!("Google did not accept your key. Set it again in Settings, or with waldo key gemini. ({said})"),
+            Why::Key => format!("Google did not accept your key. Set it again in Waldo's menu under Settings, Runs On, or with `waldo key gemini -`. ({said})"),
             Why::Cap => format!(
-                "Your Google project has reached its spend cap or run out of credit, so Google paused it. Fix that in Google AI Studio, or switch to Claude Code or Antigravity with the login you already have. ({said})"
+                "Google says the account behind your Gemini key is out of credit or at a limit set on it. Check it in Google AI Studio, or switch to Claude Code or Antigravity with the login you already have. ({said})"
             ),
             Why::Busy => format!("Google is busy right now. Try again in a minute. ({said})"),
             Why::Full => "This job has grown too long for one conversation. Start a new one for what is left.".into(),
@@ -489,6 +494,9 @@ mod tests {
         assert_eq!(of(400, "Thinking level MINIMAL is not supported for this model."), Why::Refused);
         assert_eq!(of(503, "The model is overloaded"), Why::Passing);
         assert_eq!(read(502, None, "<html>bad gateway</html>").unwrap_err().why, Why::Passing);
+        // The account is the person's own, whatever Google calls it.
+        let cap = read(429, None, &json!({ "error": { "message": "Your project has exceeded its monthly spending cap." } }).to_string()).unwrap_err().for_a_person();
+        assert!(cap.contains("your Gemini key") && cap.contains("the login you already have"), "{cap}");
     }
 
     #[test]

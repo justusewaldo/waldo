@@ -914,7 +914,8 @@ mod tests {
         assert!(note.starts_with("The job is not closed yet. [waldo-steer abc]") && note.contains("Do January too") && !note.contains("Bank list"), "{note}");
     }
 
-    /// Asks the real model, so it needs GEMINI_API_KEY and costs about a cent:
+    /// Asks the real model, so it needs a GEMINI_API_KEY of your own, and bills
+    /// that key about a cent:
     /// `cargo test -p waldo-runtime --lib live -- --ignored --nocapture`
     #[test]
     #[ignore]

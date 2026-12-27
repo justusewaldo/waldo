@@ -1,6 +1,9 @@
 //! Direct in-process API runner for Bring-Your-Own-Key (BYOK) sessions.
 //!
-//! When a person brings an API key for Anthropic (Claude), Google (Gemini),
+//! This is the option, not the default. Tasks run on the login the person
+//! already has in Claude Code or Antigravity, and Waldo ships no key.
+//!
+//! When a person brings an API key of their own for Anthropic (Claude), Google (Gemini),
 //! OpenAI (GPT/Codex), xAI (Grok), Groq (LPU), or OpenRouter, Waldo can run
 //! the tool loop directly in this process against [`crate::exec::Executor`].
 //! That skips spawning an external CLI and skips starting a child MCP server,

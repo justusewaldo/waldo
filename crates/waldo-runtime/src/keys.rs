@@ -148,8 +148,8 @@ const GEMINI_CLI_FALLBACK_MODELS: &[(&str, &str, &str)] = &[
 ];
 
 const OPENCODE_FALLBACK_MODELS: &[(&str, &str, &str)] = &[
-    ("google/gemini-4-neon", "Google/Gemini 4 Neon", "OpenCode ACP"),
     ("opencode/big-pickle", "OpenCode/Big Pickle", "OpenCode ACP"),
+    ("google/gemini-4-neon", "Google/Gemini 4 Neon", "OpenCode ACP"),
 ];
 
 const CODEX_MODELS: &[(&str, &str, &str)] = &[
@@ -545,7 +545,8 @@ pub fn default_model(agent: Agent, direct_api: bool) -> &'static str {
         (Agent::Claude, _) => "claude-sonnet-5-5",
         (Agent::Gemini, true) => crate::google::MODEL,
         (Agent::Gemini, false) => AGY_MODEL,
-        (Agent::OpenCode, _) => "google/gemini-4-neon",
+        // OpenCode's own model. It needs no key from another company.
+        (Agent::OpenCode, _) => "opencode/big-pickle",
         (Agent::Codex, _) => "gpt-4.1",
         (Agent::Grok, _) => "grok-3-fast",
         (Agent::Groq, _) => "meta-llama/llama-4-scout-17b-16e-instruct",
@@ -976,7 +977,7 @@ mod tests {
                 other => panic!("{model}: {other:?}"),
             }
         }
-        assert_eq!(default_model(Agent::OpenCode, false), "google/gemini-4-neon");
+        assert_eq!(default_model(Agent::OpenCode, false), "opencode/big-pickle", "no key of another company's is assumed");
         assert_eq!(default_model(Agent::Codex, true), "gpt-4.1");
         assert_eq!(default_model(Agent::Grok, true), "grok-3-fast");
         assert_eq!(default_model(Agent::Groq, true), "meta-llama/llama-4-scout-17b-16e-instruct");
