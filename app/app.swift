@@ -35,6 +35,15 @@ let dataDir: URL = {
     return home.appendingPathComponent(".waldo")
 }()
 
+/// The mark on every event Waldo's own tools post.
+let agentTag: Int64 = 0x05C7_1A6E
+
+/// True for a click made on a device, and not one that software posted.
+func realClick(_ event: NSEvent?) -> Bool {
+    guard let event, event.type == .leftMouseUp || event.type == .rightMouseUp, let cg = event.cgEvent else { return false }
+    return cg.getIntegerValueField(.eventSourceUnixProcessID) == 0 && cg.getIntegerValueField(.eventSourceUserData) != agentTag
+}
+
 // MARK: - What the app checks
 
 func canAct() -> Bool { AXIsProcessTrusted() }
@@ -1367,7 +1376,18 @@ final class WaldoApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         watchSwitches()
     }
 
+    /// Turning bypass on needs a real click, by the same test as the gate
+    /// panel's Allow: a click that software posts, or a press sent through the
+    /// accessibility API, does nothing. Turning it off is always allowed.
     @objc func toggleBypass() {
+        guard bypassed() || realClick(NSApp.currentEvent) else {
+            NSApp.activate(ignoringOtherApps: true)
+            let alert = NSAlert()
+            alert.messageText = "Bypass stays off"
+            alert.informativeText = "Turning it on takes a click from your own mouse or trackpad. You can also run waldo bypass on in a terminal."
+            alert.runModal()
+            return
+        }
         waldo(["bypass", bypassed() ? "off" : "on"])
         watchSwitches()
     }

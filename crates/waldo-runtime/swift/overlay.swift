@@ -609,6 +609,15 @@ final class AskPanel: NSPanel {
     override var canBecomeKey: Bool { takesKeys }
     override var canBecomeMain: Bool { false }
 
+    /// The box, the steering line, and the cards are for the person. A click or
+    /// a key that Waldo's tools post never reaches them.
+    static func takes(tag: Int64) -> Bool { tag != agentTag }
+
+    override func sendEvent(_ event: NSEvent) {
+        guard AskPanel.takes(tag: event.cgEvent?.getIntegerValueField(.eventSourceUserData) ?? 0) else { return }
+        super.sendEvent(event)
+    }
+
     /// The box, the steering line, or a card opens, with the keyboard.
     func takeKeys(_ page: NSView) {
         allowKeys()
@@ -1677,6 +1686,8 @@ func runSelftest() -> Bool {
     rule("it can while the person types in it", panel.canBecomeKey)
     panel.letGoOfKeys()
     rule("it lets go once that closes", !panel.canBecomeKey && !panel.isVisible)
+
+    rule("the box takes no click or key that Waldo's tools post", !AskPanel.takes(tag: agentTag) && AskPanel.takes(tag: 0))
 
     rule("the display stays on while Waldo works", Overlay.staysAwake(on: true, paused: false, stopped: false))
     rule("a pause lets the display sleep", !Overlay.staysAwake(on: true, paused: true, stopped: false))

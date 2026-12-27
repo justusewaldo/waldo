@@ -82,6 +82,16 @@ fn is_browser(bundle: &str) -> bool {
     BROWSERS.iter().any(|x| b.starts_with(x))
 }
 
+/// True when the window on top at a point is Waldo's own. The accessibility
+/// API may not say so for a menu bar item. The overlay covers every display and
+/// lets clicks through, so it does not count.
+fn waldo_at(x: f64, y: f64) -> bool {
+    screen::windows_excluding(Some("waldo-overlay"))
+        .iter()
+        .find(|w| w.frame.contains(x, y))
+        .is_some_and(|w| gate::is_waldo(&w.title, &w.app))
+}
+
 enum Target {
     Node { el: Element, short: String, label: String, actionable: bool, pid: i32 },
     Point { x: f64, y: f64 },
@@ -1086,6 +1096,9 @@ impl Executor {
                         return Err(format!("that point is over {}, not {q}. Nothing was clicked.", app.name));
                     }
                 }
+                if waldo_at(x, y) {
+                    return Err(gate::WALDO_IS_OFF_LIMITS.into());
+                }
                 let mut act = self.act("click", &app);
                 let mut what = "a point".to_string();
                 if let Some(h) = &hit {
@@ -1187,6 +1200,9 @@ impl Executor {
                 if !apps::matches(&app, q) {
                     return Err(format!("that point is over {}, not {q}. Nothing was typed.", app.name));
                 }
+            }
+            if waldo_at(x, y) {
+                return Err(gate::WALDO_IS_OFF_LIMITS.into());
             }
             let act = self.act("focus", &app);
             let ft = self.pass_gate(&act, "Put the focus on the field at that point.")?;
@@ -1599,6 +1615,12 @@ impl Executor {
         let mut act = self.act("drag", &app);
         if let Some(h) = Element::at_point(z.0, z.1) {
             act.drop_labels = ax::label_chain(&h).0;
+            if let Some(under) = h.pid().and_then(apps::resolve) {
+                act.drop_app = (under.bundle, under.name);
+            }
+        }
+        if waldo_at(a.0, a.1) || waldo_at(z.0, z.1) {
+            return Err(gate::WALDO_IS_OFF_LIMITS.into());
         }
         let t = self.pass_gate(&act, "Drag an item and drop it.")?;
         self.aim(

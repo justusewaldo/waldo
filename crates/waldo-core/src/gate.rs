@@ -291,6 +291,8 @@ pub struct Act {
     pub unlabelled: bool,
     /// For a drag: labels at the place the drop lands.
     pub drop_labels: Vec<String>,
+    /// For a drag: bundle id and name of the app under that place.
+    pub drop_app: (String, String),
     /// Canonical chord name, such as `shift+cmd+d`.
     pub chord: Option<String>,
     /// Short role of the element that has keyboard focus.
@@ -446,9 +448,33 @@ pub struct Ticket {
     _sealed: (),
 }
 
+/// What an act on Waldo himself gets. It is a refusal and not a question: an
+/// AI that can click Allow, or turn bypass on, has no hard stops left.
+pub const WALDO_IS_OFF_LIMITS: &str = "That is Waldo himself: his app, his menu, his bar, or his question to the user. \
+Only the user acts on those. Nothing was done. Do not retry, and do not reach the same result another way.";
+
+/// True for Waldo.app and for each of his helpers.
+pub fn is_waldo(bundle: &str, name: &str) -> bool {
+    let (b, n) = (bundle.to_lowercase(), name.trim().to_lowercase());
+    b.starts_with("com.justusewaldo.waldo") || n == "waldo" || n.starts_with("waldo-")
+}
+
+/// An act on Waldo's own app or helper, a drop on one, or a click on his
+/// glove where macOS draws the menu bar itself.
+fn touches_waldo(act: &Act) -> bool {
+    let menu_bar = ["com.apple.controlcenter", "com.apple.systemuiserver"].iter().any(|b| act.app_bundle.eq_ignore_ascii_case(b));
+    is_waldo(&act.app_bundle, &act.app_name)
+        || is_waldo(&act.drop_app.0, &act.drop_app.1)
+        || (menu_bar && act.labels.iter().any(|l| words(&l.label).first().is_some_and(|w| w == "waldo")))
+}
+
 /// Runs the gate for one act. When a rule hits, `decide` asks the person;
-/// a ticket comes back only when the act may go ahead.
+/// a ticket comes back only when the act may go ahead. An act on Waldo
+/// himself never gets one, with bypass on or off.
 pub fn admit(policy: &Policy, act: &Act, decide: impl FnOnce(Hit) -> Result<(), String>) -> Result<Ticket, String> {
+    if touches_waldo(act) {
+        return Err(WALDO_IS_OFF_LIMITS.into());
+    }
     if let Some(hit) = evaluate(policy, act) {
         decide(hit)?;
     }
@@ -856,6 +882,33 @@ mod tests {
         let hit = evaluate(&Policy::default(), &act).unwrap();
         assert_eq!(hit.gate, Gate::Passwords);
         assert!(hit.place.is_some());
+    }
+
+    #[test]
+    fn an_act_on_waldo_himself_never_gets_a_ticket() {
+        let policy = Policy::default();
+        let refused = |act: &Act| admit(&policy, act, |_| Ok(())).err().as_deref() == Some(WALDO_IS_OFF_LIMITS);
+        let on = |bundle: &str, name: &str, verb: &str| Act {
+            verb: verb.into(),
+            app_bundle: bundle.into(),
+            app_name: name.into(),
+            labels: control("Bypass Permissions"),
+            ..Default::default()
+        };
+        for verb in ["click", "type", "key", "drag", "scroll", "app", "focus"] {
+            assert!(refused(&on("com.justusewaldo.waldo", "Waldo", verb)), "{verb} in the app or its menu");
+            for helper in ["waldo-ask", "waldo-overlay", "waldo-bar"] {
+                assert!(refused(&on("", helper, verb)), "{verb} on {helper}");
+            }
+            assert!(!refused(&on("com.apple.Safari", "Safari", verb)));
+        }
+        let mut drop = on("com.apple.finder", "Finder", "drag");
+        drop.drop_app = ("com.justusewaldo.waldo".into(), "Waldo".into());
+        assert!(refused(&drop));
+        let mut glove = on("com.apple.controlcenter", "Control Center", "click");
+        assert!(!refused(&glove));
+        glove.labels = control("Waldo (Bypass permissions on)");
+        assert!(refused(&glove));
     }
 
     #[test]
