@@ -1,0 +1,20 @@
+name: Connector
+description: Run Waldo on another AI.
+labels: ["enhancement"]
+body:
+  - type: input
+    id: ai
+    attributes:
+      label: The AI, and a link to its command line docs
+      description: If it speaks the Agent Client Protocol, it needs no code. See docs/connectors.md.
+    validations:
+      required: true
+  - type: textarea
+    id: facts
+    attributes:
+      label: What its command can do
+      description: Run one task and exit? Load an MCP server for one run? Print JSON? Say if you are signed in? Turn its own tools off?
+  - type: input
+    id: terms
+    attributes:
+      label: A link to terms that let another program start it on a person's own login

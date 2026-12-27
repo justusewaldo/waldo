@@ -1,53 +1,25 @@
-name: Bug report
-description: Something did not work the way the README says.
+name: Bug
+description: Something did not work the way the docs say.
 labels: ["bug"]
 body:
-  - type: markdown
-    attributes:
-      value: |
-        Thanks for the report. A way past a gate, the stop switch, or the audit log is a security bug. Report that privately instead, as [SECURITY.md](https://github.com/justusewaldo/waldo/blob/main/SECURITY.md) says.
   - type: textarea
     id: what
     attributes:
       label: What happened
-      description: What you asked for, what Waldo did, and what you expected.
-    validations:
-      required: true
-  - type: textarea
-    id: steps
-    attributes:
-      label: How to see it
-      description: The steps, the prompt, or the tool call. The output of `waldo call` helps.
-      render: text
-  - type: input
-    id: version
-    attributes:
-      label: Waldo version
-      placeholder: "1.0.0"
+      description: The task you typed, what Waldo did, and what you expected. Take out names, home paths, and keys. Did a hard stop not ask? Do not post it here. Use the private report.
     validations:
       required: true
   - type: input
-    id: mac
+    id: versions
     attributes:
-      label: Mac and macOS
-      placeholder: "MacBook Air M5, macOS 26.5"
+      label: Versions
+      description: Waldo, macOS, your Mac, and your AI with its version.
+      placeholder: "Waldo 1.0.0, macOS 27.0, M5, Claude Code 2.1"
     validations:
       required: true
-  - type: input
-    id: agent
-    attributes:
-      label: Agent and model
-      placeholder: "Claude Code, Codex, Gemini CLI, or Cursor, and the model"
   - type: textarea
     id: status
     attributes:
       label: waldo status
-      description: The output of `waldo status`.
+      description: The output of /Applications/Waldo.app/Contents/Helpers/waldo status
       render: text
-  - type: checkboxes
-    id: privacy
-    attributes:
-      label: Privacy
-      options:
-        - label: I removed home paths, email addresses, names, and anything private from this report.
-          required: true
