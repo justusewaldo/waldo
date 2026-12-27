@@ -14,11 +14,21 @@ pub fn instructions() -> String {
     instructions_for(ContractMode::ScreenOnly)
 }
 
-/// The contract an MCP server hands out. `WALDO_CONTRACT=hybrid` gives a
-/// coding agent the one that lets it use its own shell as well.
+/// The contract an MCP server hands out. The AI of a run Waldo started
+/// (`WALDO_OWNER`) gets the screen and nothing else. Another app's AI has a
+/// shell of its own, so it is told when to use it. `WALDO_CONTRACT` picks for
+/// it, `screen-only` or `hybrid`. When Waldo.app serves the session, the server
+/// has the app's environment and not the caller's, so there it also takes
+/// `WALDO_MCP=direct`.
 pub fn server_instructions() -> String {
-    let asked = std::env::var("WALDO_CONTRACT").ok().and_then(|v| ContractMode::parse(&v));
-    instructions_for(asked.unwrap_or(ContractMode::ScreenOnly))
+    instructions_for(server_mode(|k| std::env::var(k).ok()))
+}
+
+fn server_mode(env: impl Fn(&str) -> Option<String>) -> ContractMode {
+    if env("WALDO_OWNER").is_some_and(|v| !v.trim().is_empty()) {
+        return ContractMode::ScreenOnly;
+    }
+    env("WALDO_CONTRACT").and_then(|v| ContractMode::parse(&v)).unwrap_or(ContractMode::Hybrid)
 }
 
 /// The contract for one mode, with the steering section.
@@ -44,9 +54,31 @@ mod tests {
         let home = std::env::temp_dir().join(format!("waldo-runtime-tools-{}", std::process::id()));
         std::env::set_var("WALDO_HOME", &home);
         let hybrid = instructions_for(ContractMode::Hybrid);
-        assert!(hybrid.contains("Use the shell when a command does the job"));
+        assert!(hybrid.contains("Use your own shell only when it is necessary"));
         assert!(instructions().contains("Never run shell"));
         assert!(hybrid.contains(&crate::state::steer_mark()) && instructions().contains(&crate::state::steer_mark()));
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn another_apps_ai_gets_the_shell_line_and_waldos_own_run_does_not() {
+        let _turn = crate::state::TEST_HOME.lock().unwrap_or_else(|e| e.into_inner());
+        let home = std::env::temp_dir().join(format!("waldo-runtime-contract-{}", std::process::id()));
+        std::env::set_var("WALDO_HOME", &home);
+        let told = |set: &[(&str, &str)]| {
+            instructions_for(server_mode(|k| set.iter().find(|(name, _)| *name == k).map(|(_, v)| v.to_string())))
+        };
+        let outside = told(&[]);
+        assert!(outside.contains("Use your own shell only when it is necessary"));
+        assert!(outside.contains("Follow the permission mode your session is in"));
+        assert!(!outside.contains("Never run shell"));
+        for own in [told(&[("WALDO_OWNER", "4242")]), told(&[("WALDO_OWNER", "4242"), ("WALDO_CONTRACT", "hybrid")]), instructions()] {
+            assert!(own.contains("Never run shell") && !own.contains("your own shell"));
+        }
+        assert!(told(&[("WALDO_CONTRACT", "screen-only")]).contains("Never run shell"), "the person can still pick");
+        for each in [outside, told(&[("WALDO_OWNER", "4242")])] {
+            assert!(each.contains("\nHard stops\n") && each.contains(&crate::state::steer_mark()));
+        }
         let _ = std::fs::remove_dir_all(&home);
     }
 
