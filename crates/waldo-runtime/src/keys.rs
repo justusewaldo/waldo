@@ -23,6 +23,7 @@ use crate::discovery;
 use crate::harness::{Agent, AGY_MODEL};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
+use std::io::{BufRead, IsTerminal, Write};
 use std::path::{Path, PathBuf};
 
 /// Thinking / reasoning effort for a provider.
@@ -768,12 +769,18 @@ fn save_json_map(path: &Path, map: &serde_json::Map<String, Value>, secret: bool
     }
     let tmp = path.with_extension("writing");
     let text = serde_json::to_string_pretty(&Value::Object(map.clone())).unwrap_or_else(|_| "{}".into());
-    std::fs::write(&tmp, format!("{text}\n")).map_err(|e| format!("Could not write {}: {e}", tmp.display()))?;
-    #[cfg(unix)]
+    let mut how = std::fs::OpenOptions::new();
+    how.write(true).create(true).truncate(true);
     if secret {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600));
+        // Private from the first byte: made new, by this process, as 0600.
+        let _ = std::fs::remove_file(&tmp);
+        how.create_new(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut how, 0o600);
     }
+    how.open(&tmp)
+        .and_then(|mut f| f.write_all(format!("{text}\n").as_bytes()))
+        .map_err(|e| format!("Could not write {}: {e}", tmp.display()))?;
     std::fs::rename(&tmp, path).map_err(|e| format!("Could not save {}: {e}", path.display()))
 }
 
@@ -822,6 +829,9 @@ pub fn set_key(agent: Agent, key: &str) -> Result<(), String> {
     if clean.is_empty() {
         return Err("API key cannot be empty.".into());
     }
+    if clean.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return Err("That does not look like an API key: it has a space or a line break in it. Nothing was saved.".into());
+    }
     let path = keys_file();
     let mut map = load_json_map(&path);
     map.insert(agent.id().to_string(), json!(clean));
@@ -852,6 +862,111 @@ pub fn mask_key(key: &str) -> String {
     let prefix: String = chars[..4].iter().collect();
     let suffix: String = chars[chars.len() - 4..].iter().collect();
     format!("{prefix}...{suffix}")
+}
+
+// ---- waldo key ----------------------------------------------------------------
+
+const KEY_USAGE: &str = "\
+Add a key:    waldo key gemini -            asks for it, and does not show it
+              pbpaste | waldo key gemini -  reads it from another command
+Remove a key: waldo key gemini --clear
+Providers:    claude, gemini, openai, grok, groq, openrouter";
+
+/// `waldo key [PROVIDER] [-|--clear]`. Returns what to print. A key is read
+/// from stdin and never from an argument: any program on the computer can see
+/// a process's arguments, and a shell keeps them in its history.
+pub fn command(args: &[String]) -> Result<String, String> {
+    let words: Vec<&str> = args.iter().map(String::as_str).collect();
+    let Some(name) = words.first() else {
+        let mut s = format!("API keys are optional. Waldo runs on the login you already have in Claude Code or Antigravity.\nSaved keys are in {}, which only you can read.\n", keys_file().display());
+        for a in Agent::ALL.into_iter().filter(|a| !a.key_env_vars().is_empty()) {
+            s.push_str(&format!("\n  {:<11} {:<11} {}", a.id(), a.brand(), key_status(a)));
+        }
+        return Ok(format!("{s}\n\n{KEY_USAGE}"));
+    };
+    let agent = Agent::parse(name).ok_or_else(|| format!("Unknown provider {name}.\n{KEY_USAGE}"))?;
+    if agent.key_env_vars().is_empty() {
+        return Err(format!("{} looks after its own logins and keys. {}", agent.name(), agent.sign_in()));
+    }
+    match words[1..] {
+        [] => Ok(format!("{}: {}\nGet a key at {}\n\n{KEY_USAGE}", agent.brand(), key_status(agent), agent.key_url())),
+        ["--clear" | "clear" | "remove" | "delete" | "off" | "none"] => Ok(if clear_key(agent)? {
+            format!("Removed the saved {} key.", agent.brand())
+        } else {
+            format!("There was no saved {} key.", agent.brand())
+        }),
+        ["-"] => {
+            let key = read_key(agent)?;
+            set_key(agent, &key)?;
+            Ok(format!(
+                "Saved your {} key ({}). Tasks that run on {} now use it, and that key's account is billed. `waldo use {}` picks it for every task.",
+                agent.brand(),
+                mask_key(&key),
+                agent.brand(),
+                agent.id()
+            ))
+        }
+        _ => Err(format!(
+            "Nothing was saved. A key given as an argument can be seen by other programs, and it stays in your shell's history, so remove that line. Run `waldo key {} -` and paste the key when asked.",
+            agent.id()
+        )),
+    }
+}
+
+/// Where a provider's key stands, with no more of it than its two ends.
+fn key_status(agent: Agent) -> String {
+    match (stored_key(agent), env_key(agent)) {
+        (Some(k), _) => format!("{} (saved)", mask_key(&k)),
+        (None, Some((_, var))) => format!("{var} is in your environment. Waldo asks before he uses it."),
+        (None, None) => "none".into(),
+    }
+}
+
+/// The key, from whatever stdin is: a prompt that does not echo at a
+/// terminal, or the first line another program writes.
+fn read_key(agent: Agent) -> Result<String, String> {
+    if std::io::stdin().is_terminal() {
+        return ask_for_key(&format!("Paste your {} key and press Return (it does not show): ", agent.brand()));
+    }
+    first_line(std::io::stdin().lock())
+}
+
+fn first_line(mut from: impl BufRead) -> Result<String, String> {
+    let mut line = String::new();
+    from.read_line(&mut line).map_err(|e| format!("Could not read the key: {e}"))?;
+    let key = line.trim();
+    if key.is_empty() {
+        return Err("No key came in, so nothing was saved.".into());
+    }
+    Ok(key.to_string())
+}
+
+/// Reads a line from the terminal without showing it, and puts the terminal
+/// back however the prompt ends, ctrl-C included.
+#[cfg(target_os = "macos")]
+fn ask_for_key(prompt: &str) -> Result<String, String> {
+    use std::ffi::{c_char, c_int, CString};
+    extern "C" {
+        fn readpassphrase(prompt: *const c_char, buf: *mut c_char, size: usize, flags: c_int) -> *mut c_char;
+    }
+    let prompt = CString::new(prompt).map_err(|e| e.to_string())?;
+    let mut buf = [0u8; 1024];
+    // SAFETY: the prompt ends in a zero, and the call writes at most
+    // `buf.len()` bytes, the closing zero included.
+    let ok = unsafe { !readpassphrase(prompt.as_ptr(), buf.as_mut_ptr().cast(), buf.len(), 0).is_null() };
+    if !ok {
+        return Err("No key was read, so nothing was saved.".into());
+    }
+    let end = buf.iter().position(|b| *b == 0).unwrap_or(0);
+    first_line(&buf[..end])
+}
+
+/// Elsewhere the terminal shows what is pasted, and the prompt says so.
+#[cfg(not(target_os = "macos"))]
+fn ask_for_key(prompt: &str) -> Result<String, String> {
+    eprint!("{}", prompt.replace("it does not show", "it will show here"));
+    let _ = std::io::stderr().flush();
+    first_line(std::io::stdin().lock())
 }
 
 // ---- Per-Provider Model & Thinking Store (providers.json) -----------------
@@ -1068,5 +1183,47 @@ mod tests {
     fn keys_are_masked_safely() {
         assert_eq!(mask_key("sk-ant-api03-abcdef1234569x2a"), "sk-a...9x2a");
         assert_eq!(mask_key("short"), "****");
+    }
+
+    #[test]
+    fn a_key_comes_in_on_stdin_and_is_kept_private() {
+        let _turn = crate::state::TEST_HOME.lock().unwrap_or_else(|e| e.into_inner());
+        let home = std::env::temp_dir().join(format!("waldo-keys-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(&home).unwrap();
+        std::env::set_var("WALDO_HOME", &home);
+        let made_up = "made-up-key-0123456789";
+
+        assert_eq!(first_line(&b"  made-up-key-0123456789 \r\nsecond line\n"[..]).unwrap(), made_up);
+        assert!(first_line(&b"\n"[..]).is_err() && first_line(&b""[..]).is_err());
+
+        // As an argument it is turned down, and not repeated back.
+        let say = |words: &[&str]| command(&words.iter().map(|w| w.to_string()).collect::<Vec<_>>());
+        let why = say(&["gemini", made_up]).unwrap_err();
+        assert!(why.contains("waldo key gemini -") && !why.contains(made_up), "{why}");
+        assert!(stored_key(Agent::Gemini).is_none() && !keys_file().exists());
+        assert!(set_key(Agent::Gemini, "two\nlines").is_err(), "a line break would end the header it is sent in");
+
+        // A file left open to others by an older run does not lend its mode.
+        let loose = keys_file().with_extension("writing");
+        std::fs::write(&loose, "x").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&loose, std::fs::Permissions::from_mode(0o644)).unwrap();
+            set_key(Agent::Gemini, made_up).unwrap();
+            assert_eq!(std::fs::metadata(keys_file()).unwrap().permissions().mode() & 0o777, 0o600);
+        }
+        assert!(!loose.exists());
+        assert_eq!(stored_key(Agent::Gemini).as_deref(), Some(made_up));
+        for said in [say(&[]).unwrap(), say(&["gemini"]).unwrap()] {
+            assert!(said.contains("made...6789"), "{said}");
+            assert!(!said.contains(made_up), "{said}");
+        }
+        let log = std::fs::read_to_string(crate::state::audit_path()).unwrap_or_default();
+        assert!(log.contains("key_set") && !log.contains("0123456789"), "{log}");
+        assert_eq!(say(&["gemini", "--clear"]).unwrap(), "Removed the saved Gemini key.");
+        assert!(stored_key(Agent::Gemini).is_none());
+        let _ = std::fs::remove_dir_all(&home);
     }
 }
