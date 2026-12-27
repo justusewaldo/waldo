@@ -455,6 +455,19 @@ mod tests {
     }
 
     #[test]
+    fn the_rules_spell_every_chord_the_same_way() {
+        let keys = "a s d f h g z x c v b q w e r y t 1 2 3 4 5 6 7 8 9 0 = equals - minus [ ] ' quote ; semicolon \\ backslash , comma / slash . period ` grave backtick o u i p l j k n m + plus return enter tab space spacebar delete backspace forwarddelete del escape esc left right up down home end pageup pagedown f1 f2 f3 f4 f5 f6 f7 f8 f9 f10 f11 f12";
+        for key in keys.split(' ') {
+            for mods in ["", "cmd+", "Shift + Command+", "option+control+", "fn+"] {
+                let chord = format!("{mods}{key}");
+                assert_eq!(crate::rules::chord_name(&chord), parse_chord(&chord).ok().map(|c| c.name), "{chord}");
+            }
+        }
+        assert_eq!(crate::rules::chord_name("hyper+k"), None);
+        assert_eq!(crate::rules::chord_name("cmd+nosuchkey"), None);
+    }
+
+    #[test]
     fn plus_key_is_shift_equals() {
         let c = parse_chord("cmd++").unwrap();
         assert_eq!(c.name, "shift+cmd+=");
