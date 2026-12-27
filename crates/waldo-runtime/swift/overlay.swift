@@ -521,6 +521,22 @@ func capture(display id: CGDirectDisplayID, rect: CGRect?, width: Int, height: I
     }
 }
 
+/// Where a screenshot may go: a file in the state folder's `tmp`, by the name
+/// Waldo gives his own. Whoever asks for one cannot have it written elsewhere.
+func shotPath(_ path: String, home: String) -> String? {
+    let name = (path as NSString).lastPathComponent
+    let ours = name.range(of: "^shot-[0-9]+-[0-9]+-(raw|out)\\.jpg$", options: .regularExpression) != nil
+    let place = ((home as NSString).appendingPathComponent("tmp") as NSString).appendingPathComponent(name)
+    return !home.isEmpty && ours && path == place ? place : nil
+}
+
+/// True when the other end of a socket is a process of this user, the same
+/// check `waldo serve` makes.
+func sameUser(_ fd: Int32) -> Bool {
+    var uid = uid_t.max, gid = gid_t.max
+    return getpeereid(fd, &uid, &gid) == 0 && uid == getuid()
+}
+
 // MARK: - The overlay
 
 let socketLock = NSLock()
@@ -1184,7 +1200,7 @@ final class Overlay: NSObject, WKScriptMessageHandler {
             sync(by: nil)
         case "touch":
             // The model looks: Waldo shows, and holds nothing until he acts.
-            if (msg["tool"] as? String) == "see" && !on && !stopInForce() { begin(nil, drive: false) }
+            if ["see", "run"].contains((msg["tool"] as? String) ?? ""), !on, !stopInForce() { begin(nil, drive: false) }
             if on { forward(msg) }
         case "result", "idle":
             if on { forward(msg) }
@@ -1258,10 +1274,12 @@ final class Overlay: NSObject, WKScriptMessageHandler {
     func shoot(_ msg: [String: Any]) {
         let id = (msg["id"] as? NSNumber)?.intValue ?? 0
         let num = { (k: String) in (msg[k] as? NSNumber)?.intValue ?? 0 }
-        guard let path = msg["path"] as? String, num("w") > 0, num("h") > 0 else {
-            say("captured \(id) error a capture needs a path, w, and h")
+        guard let asked = msg["path"] as? String, let path = shotPath(asked, home: home), num("w") > 0, num("h") > 0 else {
+            say("captured \(id) error a capture needs w, h, and a path of Waldo's own")
             return
         }
+        // He never looks without being on screen.
+        if !on && !asking { begin(nil, drive: false) }
         var rect: CGRect?
         if let r = msg["rect"] as? [NSNumber], r.count == 4 {
             rect = CGRect(x: r[0].doubleValue, y: r[1].doubleValue, width: r[2].doubleValue, height: r[3].doubleValue)
@@ -1687,6 +1705,14 @@ func runSelftest() -> Bool {
     panel.letGoOfKeys()
     rule("it lets go once that closes", !panel.canBecomeKey && !panel.isVisible)
 
+    rule("a screenshot goes where Waldo keeps his own", shotPath("/w/tmp/shot-12-0-out.jpg", home: "/w") == "/w/tmp/shot-12-0-out.jpg")
+    for path in ["/etc/shot-12-0-out.jpg", "/w/tmp/../policy.json", "/w/tmp/x/shot-12-0-out.jpg", "/w/tmp/policy.json", "/w/policy.json", "shot-12-0-out.jpg", ""] {
+        rule("and nowhere else: \(path)", shotPath(path, home: "/w") == nil)
+    }
+    var ends: [Int32] = [0, 0]
+    rule("a socket from this user is let in", socketpair(AF_UNIX, SOCK_STREAM, 0, &ends) == 0 && sameUser(ends[0]))
+    rule("something that is no socket is not", !sameUser(-1))
+
     rule("the box takes no click or key that Waldo's tools post", !AskPanel.takes(tag: agentTag) && AskPanel.takes(tag: 0))
 
     rule("the display stays on while Waldo works", Overlay.staysAwake(on: true, paused: false, stopped: false))
@@ -1779,7 +1805,7 @@ func startSocketServer(_ path: String) {
             Darwin.bind(fd, sa, len)
         }
     }
-    guard bound == 0, Darwin.listen(fd, 8) == 0 else {
+    guard bound == 0, chmod(path, 0o600) == 0, Darwin.listen(fd, 8) == 0 else {
         Darwin.close(fd)
         return
     }
@@ -1787,6 +1813,10 @@ func startSocketServer(_ path: String) {
         while true {
             let client = Darwin.accept(fd, nil, nil)
             if client < 0 { continue }
+            guard sameUser(client) else {
+                Darwin.close(client)
+                continue
+            }
             DispatchQueue.main.async {
                 let readyLine: String? = overlay.announced ? "ready lock=\(overlay.lockAvailable ? "on" : "off")\n" : nil
                 socketLock.lock()

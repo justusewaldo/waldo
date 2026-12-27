@@ -21,8 +21,21 @@ fn content(out: Output) -> Value {
     json!({ "content": items, "isError": out.is_error })
 }
 
+/// One client's session.
+pub struct Server {
+    exec: Executor,
+    /// The client has said who it is, with `initialize`.
+    greeted: bool,
+}
+
+impl Server {
+    pub fn new(exec: Executor) -> Server {
+        Server { exec, greeted: false }
+    }
+}
+
 /// Answers one message. Returns None for notifications, which get no reply.
-pub fn handle(exec: &mut Executor, msg: &Value) -> Option<Value> {
+pub fn handle(server: &mut Server, msg: &Value) -> Option<Value> {
     let id = msg.get("id").cloned();
     let method = msg.get("method").and_then(Value::as_str).unwrap_or("");
     let params = msg.get("params").cloned().unwrap_or(json!({}));
@@ -35,6 +48,7 @@ pub fn handle(exec: &mut Executor, msg: &Value) -> Option<Value> {
             if !cfg!(test) {
                 waldo_runtime::driver::enlist(params.get("clientInfo").unwrap_or(&Value::Null));
             }
+            server.greeted = true;
             Ok(json!({
                 "protocolVersion": version,
                 "capabilities": { "tools": {} },
@@ -44,10 +58,13 @@ pub fn handle(exec: &mut Executor, msg: &Value) -> Option<Value> {
         }
         "ping" => Ok(json!({})),
         "tools/list" => Ok(json!({ "tools": tools::list() })),
+        // Waldo on screen, and the lock that keeps tasks to one at a time, start
+        // from `initialize`. A client that skips it would look and act unseen.
+        "tools/call" if !server.greeted => Err((-32002, "call initialize first".into())),
         "tools/call" => {
             let name = params.get("name").and_then(Value::as_str).unwrap_or("");
             let args = params.get("arguments").cloned().unwrap_or(json!({}));
-            Ok(content(exec.call(name, &args)))
+            Ok(content(server.exec.call(name, &args)))
         }
         _ => Err((-32601, format!("method not found: {method}"))),
     };
@@ -106,11 +123,11 @@ pub fn serve() -> io::Result<()> {
     // A session another app started is a trace of its own. Under `waldo do`,
     // tool calls go into the trace of the run that started this server.
     waldo_runtime::trace::mcp_start();
-    let mut exec = Executor::new();
+    let mut server = Server::new(Executor::new());
     // Show Waldo on screen while the agent acts. One-off commands do not.
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     waldo_runtime::overlay::enable();
-    let served = serve_lines(&mut exec);
+    let served = serve_lines(&mut server);
     #[cfg(target_os = "macos")]
     waldo_runtime::driver::close();
     waldo_runtime::trace::mcp_end();
@@ -119,7 +136,7 @@ pub fn serve() -> io::Result<()> {
     served
 }
 
-fn serve_lines(exec: &mut Executor) -> io::Result<()> {
+fn serve_lines(server: &mut Server) -> io::Result<()> {
     let stdin = io::stdin();
     let mut stdout = io::stdout();
     for line in stdin.lock().lines() {
@@ -128,7 +145,7 @@ fn serve_lines(exec: &mut Executor) -> io::Result<()> {
             continue;
         }
         let reply = match serde_json::from_str::<Value>(&line) {
-            Ok(msg) => handle(exec, &msg),
+            Ok(msg) => handle(server, &msg),
             Err(e) => Some(json!({
                 "jsonrpc": "2.0",
                 "id": null,
@@ -147,9 +164,19 @@ fn serve_lines(exec: &mut Executor) -> io::Result<()> {
 mod tests {
     use super::*;
 
-    fn exec() -> Executor {
+    fn exec() -> Server {
         std::env::set_var("WALDO_HOME", std::env::temp_dir().join("waldo-test-mcp"));
-        Executor::new()
+        Server::new(Executor::new())
+    }
+
+    #[test]
+    fn no_tool_runs_before_initialize() {
+        let mut e = exec();
+        let call = json!({"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"nope","arguments":{}}});
+        let r = handle(&mut e, &call).unwrap();
+        assert_eq!(r["error"]["code"], -32002, "{r}");
+        handle(&mut e, &json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}})).unwrap();
+        assert!(handle(&mut e, &call).unwrap().get("result").is_some());
     }
 
     #[test]
@@ -180,6 +207,7 @@ mod tests {
     #[test]
     fn an_unknown_tool_is_a_tool_error_not_a_protocol_error() {
         let mut e = exec();
+        e.greeted = true;
         let r = handle(&mut e, &json!({"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"nope","arguments":{}}})).unwrap();
         assert_eq!(r["result"]["isError"], true);
     }

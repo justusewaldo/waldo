@@ -435,9 +435,10 @@ fn spawn(path: &Path, s: Settings) -> Result<Helper, String> {
 
 /// A tool call starts. It keeps a session on screen alive, and tells the
 /// page that the model has stopped thinking for now. A look starts a
-/// session: Waldo shows up and watches, and holds nothing until he acts.
+/// session: Waldo shows up and watches, and holds nothing until he acts. A
+/// `run` can look too, so it counts.
 pub fn touch(tool: &str) {
-    if tool == "see" || has_socket() {
+    if matches!(tool, "see" | "run") || has_socket() {
         with(|st| {
             ensure(st, false);
         });
@@ -554,19 +555,35 @@ enum Plan {
     Taken,
     /// The overlay is hidden for a moment: take it the usual way, then show it.
     Veiled,
+    /// Waldo is not on screen, and he does not look unseen.
+    Refused,
 }
 
 /// Takes one of Waldo's screenshots so the overlay is never in it, whatever
 /// the person's own recordings show. With the helper running, it takes the
 /// shot itself and leaves its windows out. If that fails, the overlay hides
 /// while `usual` runs. With no helper, `usual` runs as it always did.
+///
+/// Under Waldo.app, any program of this user can ask for a screenshot with the
+/// app's Screen Recording grant. So there Waldo is on screen, or there is none.
 pub fn shoot(shot: &Shot, usual: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
+    let lent = std::env::var_os("WALDO_BODY").is_some_and(|v| !v.is_empty());
+    shoot_as(shot, lent, usual)
+}
+
+const UNSEEN: &str = "Waldo could not show himself on screen, so he took no screenshot. Work from the list of controls, \
+or tell the user to quit Waldo and open him again.";
+
+fn shoot_as(shot: &Shot, lent: bool, usual: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
     let plan = with(|st| {
+        if st.helper.is_none() && (has_socket() || lent) {
+            ensure(st, true);
+        }
+        if st.enabled && lent && st.helper.is_none() {
+            return Plan::Refused;
+        }
         if st.settings.private {
             return Plan::Plain;
-        }
-        if st.helper.is_none() && has_socket() {
-            ensure(st, true);
         }
         let Some(h) = st.helper.as_mut() else { return Plan::Plain };
         h.seq += 1;
@@ -593,12 +610,13 @@ pub fn shoot(shot: &Shot, usual: impl FnOnce() -> Result<(), String>) -> Result<
         } else {
             // It does not answer, so it goes, and the overlay with it.
             st.helper = None;
-            Plan::Plain
+            if lent { Plan::Refused } else { Plan::Plain }
         }
     });
     match plan {
         Plan::Taken => Ok(()),
         Plan::Plain => usual(),
+        Plan::Refused => Err(UNSEEN.into()),
         Plan::Veiled => {
             let r = usual();
             with(|st| {
@@ -1122,6 +1140,21 @@ mod tests {
         assert_eq!(settings_from(env(&[("WALDO_IDLE", "40")])).idle, 40);
         assert_eq!(settings_from(env(&[("WALDO_IDLE", "9999")])).idle, 120);
         assert_eq!(settings_from(env(&[("WALDO_IDLE", "soon")])).idle, 15);
+    }
+
+    #[test]
+    fn a_screenshot_on_the_apps_grant_is_never_taken_unseen() {
+        let shot = Shot { display: 0, rect: None, width: 1, height: 1, cursor: false, path: PathBuf::from("/nowhere") };
+        // The overlay is wanted, and its helper has died three times.
+        with(|st| (st.enabled, st.failures) = (true, 3));
+        let mut took = 0;
+        let refused = shoot_as(&shot, true, || { took += 1; Ok(()) });
+        assert_eq!((refused.unwrap_err().as_str(), took), (UNSEEN, 0));
+        shoot_as(&shot, false, || { took += 1; Ok(()) }).unwrap();
+        assert_eq!(took, 1, "a client with its own grant still gets one");
+        with(|st| (st.enabled, st.failures) = (false, 0));
+        shoot_as(&shot, true, || { took += 1; Ok(()) }).unwrap();
+        assert_eq!(took, 2, "and so does a person who turned the overlay off");
     }
 
     #[test]

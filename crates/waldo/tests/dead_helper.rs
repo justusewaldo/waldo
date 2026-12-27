@@ -35,12 +35,18 @@ fn the_server_outlives_its_helper() {
         .unwrap();
     let mut to = child.stdin.take().unwrap();
     let mut from = BufReader::new(child.stdout.take().unwrap()).lines();
+    let look = |id: u32| {
+        format!(r#"{{"jsonrpc":"2.0","id":{id},"method":"tools/call","params":{{"name":"see","arguments":{{"app":"no-such-app-for-waldo"}}}}}}"#)
+    };
+    // A client that has not said who it is gets no tool.
+    writeln!(to, "{}", look(90)).unwrap();
+    let reply = from.next().unwrap().unwrap();
+    assert!(reply.contains("-32002"), "{reply}");
+    writeln!(to, r#"{{"jsonrpc":"2.0","id":91,"method":"initialize","params":{{"clientInfo":{{"name":"test"}}}}}}"#).unwrap();
+    assert!(from.next().unwrap().unwrap().contains("serverInfo"));
     // A look at an app that is not there starts the helper, and takes no picture.
     for id in 1..=4 {
-        let call = format!(
-            r#"{{"jsonrpc":"2.0","id":{id},"method":"tools/call","params":{{"name":"see","arguments":{{"app":"no-such-app-for-waldo"}}}}}}"#
-        );
-        writeln!(to, "{call}").unwrap_or_else(|e| panic!("the server is gone before call {id}: {e}"));
+        writeln!(to, "{}", look(id)).unwrap_or_else(|e| panic!("the server is gone before call {id}: {e}"));
         let reply = from.next().unwrap_or_else(|| panic!("the server died in call {id}")).unwrap();
         assert!(reply.contains(&format!("\"id\":{id}")) && reply.contains("\"isError\":true"), "{reply}");
         std::thread::sleep(Duration::from_millis(150));
