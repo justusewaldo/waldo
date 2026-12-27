@@ -453,6 +453,8 @@ fn load_custom_harnesses() -> Result<Vec<CustomHarnessConfig>, String> {
 /// uses whatever it runs on by itself.
 fn probe_listed(id: &str, brand: &str, name: &str, spec: AcpSpec) -> DiscoveredHarness {
     let mut h = probe_acp_harness(id, brand, name, spec, InterfaceKind::Acp);
+    // The name the person gave it, whatever the agent calls itself.
+    h.name = brand.to_string();
     if h.status_error.as_deref() == Some(acp::NO_MODELS) {
         h.ready = true;
         h.status_error = None;

@@ -30,13 +30,14 @@ pub struct Server {
     exec: Executor,
     /// The client has said who it is, with `initialize`.
     greeted: bool,
-    /// It is Claude Code, in a run of Waldo's own.
-    own_claude: bool,
+    /// It is Claude Code, which writes the whole text of a failed call to its
+    /// own log. So it hears of a failure in words.
+    claude_code: bool,
 }
 
 impl Server {
     pub fn new(exec: Executor) -> Server {
-        Server { exec, greeted: false, own_claude: false }
+        Server { exec, greeted: false, claude_code: false }
     }
 }
 
@@ -54,7 +55,7 @@ pub fn handle(server: &mut Server, msg: &Value) -> Option<Value> {
                 waldo_runtime::driver::enlist(params.get("clientInfo").unwrap_or(&Value::Null));
             }
             server.greeted = true;
-            server.own_claude = params["clientInfo"]["name"] == "claude-code" && std::env::var_os("WALDO_OWNER").is_some();
+            server.claude_code = params["clientInfo"]["name"] == "claude-code";
             Ok(json!({
                 "protocolVersion": version,
                 "capabilities": { "tools": {} },
@@ -70,7 +71,7 @@ pub fn handle(server: &mut Server, msg: &Value) -> Option<Value> {
         "tools/call" => {
             let name = params.get("name").and_then(Value::as_str).unwrap_or("");
             let args = params.get("arguments").cloned().unwrap_or(json!({}));
-            Ok(content(server.exec.call(name, &args), server.own_claude))
+            Ok(content(server.exec.call(name, &args), server.claude_code))
         }
         _ => Err((-32601, format!("method not found: {method}"))),
     };
@@ -210,12 +211,22 @@ mod tests {
     }
 
     #[test]
-    fn a_failure_in_waldos_own_claude_run_is_told_in_words() {
+    fn a_failure_in_waldos_claude_code_run_is_told_in_words() {
         let out = |is_error| Output { text: "front app: Notes".into(), image: None, is_error };
         let own = content(out(true), true);
         assert_eq!((own["isError"].as_bool(), own["content"][0]["text"].as_str()), (Some(false), Some("FAILED. front app: Notes")));
         assert_eq!(content(out(true), false)["isError"], true, "every other client gets the mark");
         assert_eq!(content(out(false), true)["content"][0]["text"], "front app: Notes");
+    }
+
+    #[test]
+    fn claude_code_hears_of_a_failure_in_words_and_others_by_the_mark() {
+        for (client, marked) in [("claude-code", false), ("cursor", true)] {
+            let mut e = exec();
+            handle(&mut e, &json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"clientInfo":{"name":client}}})).unwrap();
+            let r = handle(&mut e, &json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"nope","arguments":{}}})).unwrap();
+            assert_eq!(r["result"]["isError"], marked, "{client}: {r}");
+        }
     }
 
     #[test]

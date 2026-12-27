@@ -2,7 +2,7 @@
 
 **Waldo lets the Claude Code or Antigravity you already have use the apps on your Mac.** He asks you before he pays, sends, uses a password, or deletes.
 
-**Free for personal use. Business use needs a [paid license](COMMERCIAL-LICENSE.md) for each machine, on trust.** Source available, not open source.
+**Free for personal use. Business use is [US$99 a year](COMMERCIAL-LICENSE.md) for each machine, on trust, after a 30 day trial.** Source available, not open source.
 
 ## Install
 

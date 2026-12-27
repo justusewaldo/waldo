@@ -3,7 +3,7 @@
 The commands here use this, because `waldo` is not on your `PATH`:
 
 ```sh
-W=/Applications/Waldo.app/Contents/Helpers/waldo
+W=/Applications/Waldo.app/Contents/Helpers/waldo   # after make app: target/Waldo.app/Contents/Helpers/waldo
 ```
 
 ## No code: an AI that speaks ACP

@@ -27,6 +27,8 @@ In `~/Library/Application Support/Waldo`:
 
 In `~/.waldo`: workflows you saved, and `harnesses.json`.
 
+Files you name yourself, such as a `--checkpoint` list, stay where you put them. So does a file an AI made in `run/work`. For Antigravity, Waldo adds a permission to `~/.gemini/antigravity-cli/settings.json`. `waldo connect` adds Waldo to the settings of the app you name. Both stay until you remove them.
+
 ## What goes over the network
 
 - **Your AI's own app**, such as `claude` or `agy`, sends your task and what Waldo sees of your screen to its company, on your login.
@@ -35,7 +37,8 @@ In `~/.waldo`: workflows you saved, and `harnesses.json`.
 
 ## What others keep
 
-- **Claude Code** runs with `--no-session-persistence`, so it saves no transcript. It logs which of Waldo's tools it called.
+- **Claude Code**, when Waldo starts it, runs with `--no-session-persistence`, so it saves no transcript. It logs which of Waldo's tools it called, in `~/Library/Caches/claude-cli-nodejs`.
+- **Your own Claude Code, Cursor, or another app** that you gave Waldo to keeps its own record. It can hold your task, screen text, and screenshots.
 - **Antigravity** has no such option. It keeps conversations and screenshots in `~/.gemini/antigravity-cli`. `agy conversations clean` removes them.
 - **OpenCode** and others may keep their own.
 - **macOS** may keep crash reports, its own log, and the permissions you gave.

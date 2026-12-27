@@ -3,7 +3,8 @@
 //! matters. Then every file is read. It fails when a word is where it may not be,
 //! and when a file is there that is not on the list.
 //!
-//! A new crate or a new host fails too, until someone adds it here with a reason.
+//! A new crate fails too, until someone adds it here with a reason. A new host
+//! does not: read docs/privacy.md, and check it by eye.
 
 #![cfg(target_os = "macos")]
 

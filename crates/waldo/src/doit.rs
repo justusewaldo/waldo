@@ -1201,7 +1201,8 @@ fn append_checkpoint(path: &Path, item: &str) {
     if let Some(parent) = path.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
-    if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(path) {
+    use std::os::unix::fs::OpenOptionsExt;
+    if let Ok(mut f) = OpenOptions::new().create(true).append(true).mode(0o600).open(path) {
         let _ = writeln!(f, "{item}");
     }
 }
