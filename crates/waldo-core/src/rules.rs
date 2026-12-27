@@ -79,6 +79,9 @@ pub struct Policy {
     pub chat_places: Vec<String>,
     /// Labels of places where a drop destroys the thing dropped.
     pub drop_targets: Vec<String>,
+    /// Bundle ids of apps that run what is typed into them. Typing, pasting,
+    /// and Return there ask every time.
+    pub terminals: Vec<String>,
 }
 
 /// `policy.json` as the person wrote it. A list they leave out keeps its
@@ -95,6 +98,7 @@ struct PolicyFile {
     chat_apps: Option<Vec<String>>,
     chat_places: Option<Vec<String>>,
     drop_targets: Option<Vec<String>>,
+    terminals: Option<Vec<String>>,
 }
 
 #[derive(Default, Deserialize)]
@@ -128,6 +132,7 @@ impl From<PolicyFile> for Policy {
             chat_apps: f.chat_apps.unwrap_or(base.chat_apps),
             chat_places: f.chat_places.unwrap_or(base.chat_places),
             drop_targets: f.drop_targets.unwrap_or(base.drop_targets),
+            terminals: f.terminals.unwrap_or(base.terminals),
         }
     }
 }
@@ -227,6 +232,12 @@ impl Default for Policy {
                 "teams.microsoft.com", "web.telegram.org", "messages.google.com",
             ]),
             drop_targets: strings(&["trash", "bin"]),
+            terminals: strings(&[
+                "com.apple.Terminal", "com.googlecode.iterm2", "dev.warp.Warp-Stable", "dev.warp.Warp-Preview",
+                "com.mitchellh.ghostty", "net.kovidgoyal.kitty", "org.alacritty", "com.github.wez.wezterm",
+                "co.zeit.hyper", "org.tabby", "com.raphaelamorim.rio", "com.yourcompany.cool-retro-term",
+                "com.apple.ScriptEditor2", "com.apple.Automator",
+            ]),
         }
     }
 }
@@ -289,6 +300,9 @@ pub struct Act {
     pub chord: Option<String>,
     /// Short role of the element that has keyboard focus.
     pub focus_role: String,
+    /// The element that has keyboard focus says it is a terminal, in an app
+    /// that is more than one. See [`is_terminal_field`].
+    pub focus_terminal: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -298,6 +312,19 @@ pub struct Hit {
     /// Set when the rule is about where the action happens, not what it is.
     /// Holds the app or place, so one yes can cover a few minutes there.
     pub place: Option<String>,
+    /// Which kind of rule hit.
+    pub rule: Rule,
+}
+
+/// The kinds of rule that ask in a way of their own. The rest are `Other`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Rule {
+    /// Text goes into a password field.
+    Password,
+    /// Text goes to a terminal, which runs it. The question shows the text, and
+    /// a yes to the AI's own sentence, through `confirm`, does not cover it.
+    Terminal,
+    Other,
 }
 
 /// Characters that take no room on screen: soft hyphens, joiners, direction
@@ -473,6 +500,34 @@ fn is_return(chord: &str) -> bool {
     chord == "return"
 }
 
+/// True for a key press that a terminal could run something with. Return runs
+/// the line with any modifier. ctrl+j and ctrl+m are Return under another name,
+/// and other ctrl keys can bring back an old line or open an editor. ctrl+c only
+/// ends what runs. Arrows, tab, delete, and escape change nothing that runs.
+fn drives_terminal(chord: &str) -> bool {
+    enters_text(chord)
+        || chord.ends_with("return")
+        || (chord.split('+').any(|m| m == "ctrl") && chord.chars().last().is_some_and(char::is_alphanumeric) && chord != "ctrl+c")
+}
+
+/// Apps with a terminal inside a window that also holds other things.
+const EDITORS: &[&str] = &[
+    "com.microsoft.vscode", "com.vscodium", "com.todesktop.230313mzl4w4u92", "com.exafunction.windsurf",
+    "com.google.antigravity", "dev.zed.zed", "com.jetbrains.", "com.google.android.studio",
+];
+
+/// True when an element says it is a terminal. Most apps built on web
+/// technology use xterm.js, whose input has a class of that name. In a code
+/// editor a label that starts with Terminal counts too. An app that draws its
+/// own terminal and says nothing about it, as Zed does, is a limit: Waldo
+/// cannot tell, and does not guess.
+pub fn is_terminal_field(bundle: &str, label: &str, classes: &[String]) -> bool {
+    let b = bundle.to_lowercase();
+    classes.iter().any(|c| c.starts_with("xterm"))
+        || label == "Terminal input"
+        || (EDITORS.iter().any(|e| b.starts_with(e)) && words(label).first().is_some_and(|w| w == "terminal"))
+}
+
 /// Proof that the gate looked at an act and let it through.
 ///
 /// Only [`admit`] can make one, and every function that sends input or
@@ -534,6 +589,26 @@ pub fn evaluate(policy: &Policy, act: &Act) -> Option<Hit> {
             gate: Gate::Passwords,
             why: "the focus is in a password field".into(),
             place: None,
+            rule: Rule::Password,
+        });
+    }
+
+    // 1b. A terminal runs what it is given, and no other rule can read a
+    // command. So text, a paste, Return, or a file dropped there asks each time.
+    let terminal = |bundle: &str| policy.terminals.iter().any(|t| t.eq_ignore_ascii_case(bundle));
+    let runs = match act.verb.as_str() {
+        "type" => terminal(bundle) || act.focus_terminal,
+        "key" => (terminal(bundle) || act.focus_terminal) && act.chord.as_deref().is_some_and(drives_terminal),
+        "click" => terminal(bundle) && act.labels.iter().any(|l| l.control && (label_matches(&l.label, "paste") || label_matches(&l.label, "run"))),
+        "drag" => terminal(&act.drop_app.0) || act.focus_terminal,
+        _ => false,
+    };
+    if runs {
+        return Some(Hit {
+            gate: Gate::Destructive,
+            why: "a terminal runs what it is given".into(),
+            place: None,
+            rule: Rule::Terminal,
         });
     }
 
@@ -546,12 +621,13 @@ pub fn evaluate(policy: &Policy, act: &Act) -> Option<Hit> {
                     gate,
                     why: format!("the label \"{}\" matches \"{}\"", item.label, p),
                     place: None,
+                    rule: Rule::Other,
                 });
             }
         }
         if let Some(chord) = &act.chord {
             if let Some(r) = rules.chords.iter().find(|r| chord_rule_matches(r, chord, bundle)) {
-                return Some(Hit { gate, why: format!("the key {chord} matches \"{r}\""), place: None });
+                return Some(Hit { gate, why: format!("the key {chord} matches \"{r}\""), place: None, rule: Rule::Other });
             }
         }
     }
@@ -569,6 +645,7 @@ pub fn evaluate(policy: &Policy, act: &Act) -> Option<Hit> {
                     gate: Gate::Sending,
                     why: "Return sends the message in a chat".into(),
                     place: None,
+                    rule: Rule::Other,
                 });
             }
         }
@@ -583,6 +660,7 @@ pub fn evaluate(policy: &Policy, act: &Act) -> Option<Hit> {
                     gate: Gate::Destructive,
                     why: format!("the drop lands on \"{l}\""),
                     place: None,
+                    rule: Rule::Other,
                 });
             }
         }
@@ -599,10 +677,11 @@ pub fn evaluate(policy: &Policy, act: &Act) -> Option<Hit> {
                 gate,
                 why: format!("the app is {}{unknown}", act.app_name),
                 place: covers(a.to_lowercase()),
+                rule: Rule::Other,
             });
         }
         if let Some(p) = rules.places.iter().find(|p| place_text.contains(&p.to_lowercase())) {
-            return Some(Hit { gate, why: format!("the page is on {p}{unknown}"), place: covers(p.to_lowercase()) });
+            return Some(Hit { gate, why: format!("the page is on {p}{unknown}"), place: covers(p.to_lowercase()), rule: Rule::Other });
         }
     }
     None
@@ -777,6 +856,44 @@ mod tests {
         let hit = evaluate(&Policy::default(), &act).unwrap();
         assert_eq!(hit.gate, Gate::Passwords);
         assert!(hit.place.is_some());
+    }
+
+    #[test]
+    fn a_terminal_asks_every_time() {
+        let policy = Policy::default();
+        let hit = |act: &Act| evaluate(&policy, act).map(|h| (h.gate, h.place, h.rule));
+        let asks = Some((Gate::Destructive, None, Rule::Terminal));
+        for app in &policy.terminals {
+            let act = Act { verb: "type".into(), app_bundle: app.clone(), focus_role: "textarea".into(), ..Default::default() };
+            assert_eq!(hit(&act), asks, "typing in {app}");
+            for chord in ["return", "fn+return", "shift+return", "cmd+v", "shift+cmd+v", "l", "space", "ctrl+m", "ctrl+j", "ctrl+r"] {
+                assert_eq!(hit(&key(chord, app)), asks, "{chord} in {app}");
+            }
+            for chord in ["escape", "up", "tab", "cmd+c", "ctrl+c", "pagedown", "cmd+t", "delete"] {
+                assert_eq!(hit(&key(chord, app)), None, "{chord} in {app} runs nothing");
+            }
+            let mut paste = click("Paste");
+            paste.app_bundle = app.clone();
+            assert_eq!(hit(&paste), asks);
+            let drop = Act { verb: "drag".into(), app_bundle: "com.apple.finder".into(), drop_app: (app.clone(), String::new()), ..Default::default() };
+            assert_eq!(hit(&drop), asks, "a file dropped on {app}");
+            assert_eq!(hit(&Act { verb: "focus".into(), app_bundle: app.clone(), ..Default::default() }), None);
+        }
+        let mut inside = Act { verb: "type".into(), app_bundle: "com.microsoft.VSCode".into(), ..Default::default() };
+        assert_eq!(hit(&inside), None, "a file in an editor is not a terminal");
+        inside.focus_terminal = true;
+        assert_eq!(hit(&inside), asks);
+    }
+
+    #[test]
+    fn a_terminal_inside_another_app_is_known_by_what_it_says() {
+        let class = |c: &str| vec![c.to_string()];
+        assert!(is_terminal_field("com.google.Chrome", "", &class("xterm-helper-textarea")));
+        assert!(is_terminal_field("com.microsoft.VSCode", "Terminal 1, zsh", &[]));
+        assert!(is_terminal_field("com.jetbrains.intellij", "Terminal", &[]));
+        assert!(!is_terminal_field("com.google.Chrome", "Terminal number", &class("form-input")), "an airline's form is not a shell");
+        assert!(!is_terminal_field("com.microsoft.VSCode", "main.rs, Editor Group 1", &[]));
+        assert!(!is_terminal_field("dev.zed.Zed", "", &[]), "Zed does not say, so Waldo cannot tell");
     }
 
     #[test]

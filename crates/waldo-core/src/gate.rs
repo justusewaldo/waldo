@@ -129,11 +129,25 @@ pub fn ask_with_hooks(
     timeout: Duration,
     hooks: &mut dyn Hooks,
 ) -> Answer {
+    ask_showing(gate, summary, "", place, timeout, hooks)
+}
+
+/// The same, with words the person sees and no file keeps, such as the command
+/// about to go into a terminal. It may hold a password.
+pub fn ask_showing(
+    gate: Gate,
+    summary: &str,
+    shown: &str,
+    place: Option<&str>,
+    timeout: Duration,
+    hooks: &mut dyn Hooks,
+) -> Answer {
+    let body = if shown.is_empty() { summary.to_string() } else { format!("{shown}\n\n{summary}") };
     let _ = fs::write(pending_file(), state::unix_seconds().to_string());
     hooks.on_gate(GateEvent::Opening);
     let answer = match helper() {
-        Some(h) => ask_with_panel(&h, gate, summary, place, timeout),
-        None => ask_with_alert(gate, summary, place, timeout),
+        Some(h) => ask_with_panel(&h, gate, &body, place, timeout),
+        None => ask_with_alert(gate, &body, place, timeout),
     };
     hooks.on_gate(GateEvent::Closing);
     let _ = fs::remove_file(pending_file());

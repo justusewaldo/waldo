@@ -4,7 +4,7 @@
 use crate::apps::{self, AppInfo, Seen};
 use crate::ax::{self, Element, Node, WalkOpts};
 use crate::exhaust::{self, Exhaust};
-use crate::gate::{self, Act, Answer, Gate, Labeled, Policy, Ticket};
+use crate::gate::{self, Act, Answer, Gate, Hit, Labeled, Policy, Rule, Ticket};
 use crate::geom::{Rect, View};
 use crate::hooks::{ActionHint, ActionKind, Hooks, NoopHooks};
 use crate::input::{self, Button, Chord};
@@ -90,6 +90,51 @@ fn waldo_at(x: f64, y: f64) -> bool {
         .iter()
         .find(|w| w.frame.contains(x, y))
         .is_some_and(|w| gate::is_waldo(&w.title, &w.app))
+}
+
+/// What has the keyboard focus, as the gate needs to know it.
+#[derive(Default)]
+struct Focus {
+    el: Option<Element>,
+    short: String,
+    label: String,
+    terminal: bool,
+    waldo: bool,
+}
+
+fn says_terminal(app: &AppInfo, el: &Element, label: &str) -> bool {
+    gate::is_terminal_field(&app.bundle, label, &el.strings("AXDOMClassList"))
+}
+
+fn focus_in(app: &AppInfo) -> Focus {
+    let Some(el) = ax::focused_element() else { return Focus::default() };
+    let d = el.describe();
+    let owner = el.pid().filter(|p| *p != app.pid).and_then(apps::resolve);
+    Focus {
+        terminal: says_terminal(app, &el, &d.label),
+        waldo: owner.is_some_and(|a| gate::is_waldo(&a.bundle, &a.name)),
+        short: d.short,
+        label: d.label,
+        el: Some(el),
+    }
+}
+
+/// Text for the person to read before it goes into a terminal: line breaks
+/// show, and what does not fit is counted, so nothing hides past the end.
+fn legible(text: &str) -> String {
+    let shown: String = text
+        .chars()
+        .take(500)
+        .map(|c| match c {
+            '\n' => "\u{23CE}\n".to_string(),
+            c if c.is_control() => c.escape_default().to_string(),
+            c => c.to_string(),
+        })
+        .collect();
+    match text.chars().count().saturating_sub(500) {
+        0 => shown,
+        more => format!("{shown}\n(and {more} more characters)"),
+    }
 }
 
 enum Target {
@@ -487,10 +532,43 @@ impl Executor {
         }
     }
 
+    /// An act of the keyboard, with what has the focus.
+    fn keyed(&mut self, verb: &str, app: &AppInfo, focus: &Focus) -> Result<Act, String> {
+        if focus.waldo {
+            return Err(gate::WALDO_IS_OFF_LIMITS.into());
+        }
+        let mut act = self.act(verb, app);
+        act.focus_role = focus.short.clone();
+        act.focus_terminal = focus.terminal;
+        Ok(act)
+    }
+
+    fn hit(&self, act: &Act) -> Option<Hit> {
+        self.policy.as_ref().ok().and_then(|p| gate::evaluate(p, act))
+    }
+
     /// Stops for the person when a hard stop applies. `what` is one plain
     /// sentence that says what is about to happen. In bypass permissions mode
     /// the gate still logs the hit and lets the act through without asking.
     fn pass_gate(&mut self, act: &Act, what: &str) -> Result<Ticket, String> {
+        self.pass_gate_showing(act, what, "")
+    }
+
+    /// The gate for one part of a longer act. `okay` holds what the person has
+    /// said yes to in this call, so one call never asks the same thing twice.
+    fn pass_once(&mut self, act: &Act, what: &str, shown: &str, okay: &mut Vec<Hit>) -> Result<Ticket, String> {
+        let hit = self.hit(act);
+        if hit.as_ref().is_some_and(|h| okay.contains(h)) {
+            let policy = self.policy.as_ref().map_err(|e| e.clone())?;
+            return gate::admit(policy, act, |_| Ok(()));
+        }
+        let t = self.pass_gate_showing(act, what, shown)?;
+        okay.extend(hit);
+        Ok(t)
+    }
+
+    /// `shown` is the text for a terminal. The person sees it. No file keeps it.
+    fn pass_gate_showing(&mut self, act: &Act, what: &str, shown: &str) -> Result<Ticket, String> {
         let policy = self.policy.as_ref().map_err(|e| e.clone())?;
         let passes = &mut self.passes;
         let windows = &mut self.windows;
@@ -510,7 +588,8 @@ impl Executor {
                 return Ok(());
             }
             let now = Instant::now();
-            if let Some(until) = passes.remove(&hit.gate) {
+            let shown = if hit.rule == Rule::Terminal { shown } else { "" };
+            if let Some(until) = passes.remove(&hit.gate).filter(|_| hit.rule != Rule::Terminal) {
                 if now < until {
                     state::audit(json!({ "event": "gate", "gate": hit.gate.id(), "answer": "confirmed earlier", "summary": what }));
                     return Ok(());
@@ -529,7 +608,7 @@ impl Executor {
                 summary.push_str(&format!("\nPage: {}", ax::clean(&act.url, 100)));
             }
             summary.push_str(&format!("\nWhy this stops: {}.", hit.why));
-            match gate::ask_with_hooks(hit.gate, &summary, hit.place.as_deref(), timeout, hooks) {
+            match gate::ask_showing(hit.gate, &summary, shown, hit.place.as_deref(), timeout, hooks) {
                 Answer::Once => Ok(()),
                 Answer::Minutes(m) => {
                     if let Some(place) = hit.place {
@@ -1014,9 +1093,13 @@ impl Executor {
                     }
                 }
                 let mut act = self.act("click", &app);
+                // A middle click pastes in a terminal.
+                if button == Button::Middle {
+                    act.labels.push(Labeled { label: "Paste".into(), control: true });
+                }
                 let (chain, in_control) = ax::label_chain(&el);
                 act.unlabelled = (in_control || actionable) && chain.is_empty() && label.is_empty();
-                act.labels = chain.into_iter().map(|l| Labeled { label: l, control: in_control || actionable }).collect();
+                act.labels.extend(chain.into_iter().map(|l| Labeled { label: l, control: in_control || actionable }));
                 if !label.is_empty() {
                     act.labels.push(Labeled { label: label.clone(), control: actionable || in_control });
                 }
@@ -1100,13 +1183,16 @@ impl Executor {
                     return Err(gate::WALDO_IS_OFF_LIMITS.into());
                 }
                 let mut act = self.act("click", &app);
+                if button == Button::Middle {
+                    act.labels.push(Labeled { label: "Paste".into(), control: true });
+                }
                 let mut what = "a point".to_string();
                 if let Some(h) = &hit {
                     let (chain, in_control) = ax::label_chain(h);
                     let d = h.describe();
                     what = Self::describe_target(&d.short, chain.first().map(String::as_str).unwrap_or(""));
                     act.unlabelled = in_control && chain.is_empty();
-                    act.labels = chain.into_iter().map(|l| Labeled { label: l, control: in_control }).collect();
+                    act.labels.extend(chain.into_iter().map(|l| Labeled { label: l, control: in_control }));
                 }
                 let gated = self.would_stop(&act);
                 let t = self.pass_gate(&act, &format!("Click {what}."))?;
@@ -1239,9 +1325,10 @@ impl Executor {
             let app = apps::resolve(*pid).ok_or("the app of that element is gone. Call see again.")?;
             let mut act = self.act("type", &app);
             act.focus_role = short.clone();
+            act.focus_terminal = says_terminal(&app, el, label);
             self.hide_text = short == "securefield";
             let what = Self::describe_target(short, label);
-            let t = self.pass_gate(&act, &format!("Set the text of {what} ({chars} characters)."))?;
+            let t = self.pass_gate_showing(&act, &format!("Set the text of {what} ({chars} characters)."), &legible(&text))?;
             self.aim(
                 ActionHint::new(ActionKind::Type, format!("Typing into {what}"))
                     .on(on_screen(el.frame()))
@@ -1330,23 +1417,31 @@ impl Executor {
             }
         }
 
-        let focused = ax::focused_element();
-        let focus = focused.as_ref().map(|f| f.describe()).unwrap_or_default();
+        let focus = focus_in(&front);
+        let focused = focus.el.clone();
         self.hide_text = focus.short == "securefield";
         let field = Self::describe_target(if focus.short.is_empty() { "field" } else { &focus.short }, &focus.label);
         let had = focused.as_ref().and_then(|f| f.text("AXValue")).map(|v| v.chars().count());
-        let mut act = self.act("type", &front);
-        act.focus_role = focus.short.clone();
-        let t = self.pass_gate(&act, &format!("Type {chars} characters into {field}."))?;
-
-        let rt = if enter || text.contains('\n') {
+        let act = self.keyed("type", &front, &focus)?;
+        let ret = (enter || text.contains('\n')).then(|| {
             let mut ret = act.clone();
             ret.verb = "key".into();
             ret.chord = Some("return".into());
             ret.labels = self.default_button(&front);
-            Some(self.pass_gate(&ret, &format!("Press Return in {field}."))?)
-        } else {
-            None
+            ret
+        });
+
+        // The text and its Return are one act to the person, so when both stop
+        // for the same reason they get one question.
+        let mut okay: Vec<Hit> = Vec::new();
+        let both = ret.as_ref().and_then(|r| self.hit(r)).filter(|r| self.hit(&act).is_some_and(|a| a.gate == r.gate));
+        let and_return = if both.is_some() { " and press Return" } else { "" };
+        let shown = legible(&if enter { format!("{text}\n") } else { text.clone() });
+        let t = self.pass_once(&act, &format!("Type {chars} characters into {field}{and_return}."), &shown, &mut okay)?;
+        okay.extend(both);
+        let rt = match &ret {
+            Some(r) => Some(self.pass_once(r, &format!("Press Return in {field}."), "return", &mut okay)?),
+            None => None,
         };
 
         if !aimed {
@@ -1514,15 +1609,30 @@ impl Executor {
         }
         let base = self.act("key", &front);
         let mut pressed = 0usize;
+        // Keys that spell out one text, in a password field or a terminal, get
+        // one question for the whole list. Any other hard stop asks per key.
+        let mut okay: Vec<Hit> = Vec::new();
+        let all = legible(&format!("{}{}", names.join(", "), if repeat > 1 { format!(", {repeat} times") } else { String::new() }));
         for _ in 0..repeat {
             for chord in &chords {
+                let focus = focus_in(&front);
+                if focus.waldo {
+                    return Err(gate::WALDO_IS_OFF_LIMITS.into());
+                }
                 let mut act = base.clone();
                 act.chord = Some(chord.name.clone());
-                act.focus_role = ax::focused_element().map(|f| f.describe().short).unwrap_or_default();
+                act.focus_role = focus.short;
+                act.focus_terminal = focus.terminal;
                 if chord.name == "return" {
                     act.labels = self.default_button(&front);
                 }
-                let t = self.pass_gate(&act, &format!("Press {}.", chord.name))?;
+                let what = match self.hit(&act).map(|h| h.rule) {
+                    Some(Rule::Password | Rule::Terminal) if names.len() * repeat > 1 => format!("Press {} keys, one after the other.", names.len() * repeat),
+                    Some(Rule::Password) => "Press one key.".into(),
+                    _ => format!("Press {}.", chord.name),
+                };
+                let t = self.pass_once(&act, &what, &all, &mut okay)?;
+                okay.retain(|h| h.rule != Rule::Other);
                 if pressed == 0 {
                     self.aim(ActionHint::new(ActionKind::Key, format!("Pressing {}", names.join(", "))))?;
                 } else if state::stopped() {
@@ -1616,6 +1726,7 @@ impl Executor {
         if let Some(h) = Element::at_point(z.0, z.1) {
             act.drop_labels = ax::label_chain(&h).0;
             if let Some(under) = h.pid().and_then(apps::resolve) {
+                act.focus_terminal = says_terminal(&under, &h, &h.describe().label);
                 act.drop_app = (under.bundle, under.name);
             }
         }
@@ -2488,6 +2599,14 @@ mod chain_and_hooks_tests {
         assert!(!already_changed(click, "wait", &json!({ "change": true, "label": "Sent" }), late), "a label has to appear");
         assert!(!already_changed(click, "wait", &args, STOPPED), "a stop is a stop");
         assert!(!already_changed(click, "click", &args, late));
+    }
+
+    #[test]
+    fn a_command_shows_whole_before_it_runs() {
+        assert_eq!(legible("ls -l\n"), "ls -l\u{23CE}\n");
+        assert!(legible("a\u{1b}[2Kb").contains("\\u{1b}"), "a control character cannot hide the rest");
+        let long = legible(&format!("ls {} ; rm -rf x", " ".repeat(600)));
+        assert!(long.contains("more characters)"), "{long}");
     }
 
     #[test]
