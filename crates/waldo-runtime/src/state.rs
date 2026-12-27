@@ -181,15 +181,45 @@ pub fn steers_since(since: u64) -> Vec<(u64, String)> {
 /// The secret mark on every steering note. It lives in a file only this
 /// user can read, and Waldo's instructions name it, so a note that carries it
 /// came from the person through Waldo, and text on screen cannot fake one.
+///
+/// Each session has its own, so an AI that once repeats it where a page can
+/// read it gives nothing away for the next task. A session is `waldo do` and
+/// the servers under it, which find its process id in `WALDO_OWNER`, or an MCP
+/// server that another app started.
 pub fn steer_token() -> String {
-    secret("steer.key")
+    let owner = std::env::var("WALDO_OWNER").ok().and_then(|v| v.trim().parse::<i32>().ok());
+    steer_token_for(owner)
+}
+
+fn steer_token_for(owner: Option<i32>) -> String {
+    static MADE: std::sync::Mutex<Option<PathBuf>> = std::sync::Mutex::new(None);
+    let tmp = tmp_dir();
+    let mine = crate::session::me();
+    let path = tmp.join(format!("steer-{}.key", owner.unwrap_or(mine)));
+    let mut made = MADE.lock().unwrap_or_else(|e| e.into_inner());
+    if made.as_ref() != Some(&path) {
+        // The marks of sessions that are over, and one an earlier process with
+        // this very id left.
+        for e in fs::read_dir(&tmp).into_iter().flatten().flatten() {
+            let name = e.file_name().to_string_lossy().to_string();
+            let Some(pid) = name.strip_prefix("steer-").and_then(|r| r.strip_suffix(".key")).and_then(|p| p.parse::<i32>().ok()) else { continue };
+            if !crate::session::alive(pid) || (pid == mine && owner.is_none()) {
+                let _ = fs::remove_file(e.path());
+            }
+        }
+        *made = Some(path.clone());
+    }
+    secret_at(&path)
 }
 
 /// A random secret kept in a file only this user can read, made the first
 /// time it is asked for. 24 hex characters.
 pub fn secret(name: &str) -> String {
-    let path = dir().join(name);
-    if let Ok(t) = fs::read_to_string(&path) {
+    secret_at(&dir().join(name))
+}
+
+fn secret_at(path: &Path) -> String {
+    if let Ok(t) = fs::read_to_string(path) {
         let t = t.trim().to_string();
         if t.len() >= 16 {
             return t;
@@ -208,12 +238,12 @@ pub fn secret(name: &str) -> String {
     let wrote = fs::OpenOptions::new().create(true).write(true).truncate(true).mode(0o600).open(&tmp)
         .and_then(|mut f| f.write_all(token.as_bytes()));
     // Two first runs at once: the first file in place wins, and both read it.
-    if wrote.is_ok() && fs::hard_link(&tmp, &path).is_ok() {
+    if wrote.is_ok() && fs::hard_link(&tmp, path).is_ok() {
         let _ = fs::remove_file(&tmp);
         return token;
     }
     let _ = fs::remove_file(&tmp);
-    fs::read_to_string(&path).map(|t| t.trim().to_string()).unwrap_or(token)
+    fs::read_to_string(path).map(|t| t.trim().to_string()).unwrap_or(token)
 }
 
 /// The mark itself, as it appears in a note and in the instructions.
@@ -310,7 +340,16 @@ mod tests {
         assert!(msg.contains("STEERING FROM THE USER") && msg.ends_with("- a\n- b"));
         let token = steer_token();
         assert_eq!(token.len(), 24);
-        assert_eq!(token, steer_token(), "one mark per user");
+        assert_eq!(token, steer_token(), "one mark for the whole session");
+        // The server under a session reads the session's mark. Another session
+        // has another, and the mark of one that is over goes.
+        let session = crate::session::me();
+        assert_eq!(steer_token_for(Some(session)), token);
+        fs::write(tmp_dir().join("steer-999999.key"), "0123456789abcdef01234567").unwrap();
+        let other = steer_token_for(Some(1));
+        assert!(other.len() == 24 && other != token);
+        assert!(!tmp_dir().join("steer-999999.key").exists());
+        assert_eq!(steer_token_for(Some(session)), token);
         assert!(msg.contains(&steer_mark()));
         let _ = fs::remove_dir_all(&home);
     }
