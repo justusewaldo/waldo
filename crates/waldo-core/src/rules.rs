@@ -214,7 +214,9 @@ impl Default for Policy {
                     "cancel subscription", "cancel plan", "=trash", "=bin",
                 ]),
                 chords: strings(&[
-                    "cmd+delete@com.apple.finder", "cmd+shift+delete", "cmd+alt+shift+delete",
+                    "cmd+delete@com.apple.finder", "cmd+alt+delete@com.apple.finder",
+                    "delete@com.apple.mail", "forwarddelete@com.apple.mail", "cmd+delete@com.apple.mail",
+                    "cmd+shift+delete", "cmd+alt+shift+delete",
                     "cmd+alt+escape", "ctrl+cmd+q", "cmd+shift+q", "cmd+alt+shift+q",
                 ]),
                 apps: strings(&["com.apple.DiskUtility"]),
@@ -286,8 +288,9 @@ pub struct Act {
     pub app_bundle: String,
     pub window: String,
     pub url: String,
-    /// For a click: the target and what encloses it. For Return: the
-    /// default button of the window.
+    /// For a click: the target and what encloses it. For Return and Space:
+    /// what they press, which is the control with the focus, the default button
+    /// of the window, or the button of the form around the field.
     pub labels: Vec<Labeled>,
     /// For a click: the target is a control that says nothing about itself,
     /// such as an icon with no name.
@@ -300,6 +303,9 @@ pub struct Act {
     pub chord: Option<String>,
     /// Short role of the element that has keyboard focus.
     pub focus_role: String,
+    /// The focus is in text that can be edited, so Delete takes out a letter
+    /// and not a whole message.
+    pub editing: bool,
     /// The element that has keyboard focus says it is a terminal, in an app
     /// that is more than one. See [`is_terminal_field`].
     pub focus_terminal: bool,
@@ -509,6 +515,21 @@ fn is_return(chord: &str) -> bool {
     chord == "return"
 }
 
+/// The chord without the fn key. fn+return is the Enter of the number pad, and
+/// apps take it for Return.
+fn plain_chord(chord: &str) -> String {
+    chord.replace("fn+", "")
+}
+
+fn is_delete(chord: &str) -> bool {
+    chord.ends_with("delete")
+}
+
+/// Roles where typed text goes.
+pub fn takes_text(role: &str) -> bool {
+    matches!(role, "textfield" | "textarea" | "searchfield" | "securefield" | "combobox")
+}
+
 /// True for a key press that a terminal could run something with. Return runs
 /// the line with any modifier. ctrl+j and ctrl+m are Return under another name,
 /// and other ctrl keys can bring back an old line or open an editor. ctrl+c only
@@ -588,11 +609,12 @@ pub fn evaluate(policy: &Policy, act: &Act) -> Option<Hit> {
     if act.verb == "scroll" {
         return None;
     }
+    let chord = act.chord.as_deref().map(plain_chord);
     let bundle = act.app_bundle.as_str();
     let place_text = format!("{} {}", act.url, act.window).to_lowercase();
 
     // 1. Typing into a password field, one key at a time or all at once.
-    let types = act.verb == "type" || act.chord.as_deref().is_some_and(enters_text);
+    let types = act.verb == "type" || chord.as_deref().is_some_and(enters_text);
     if types && act.focus_role == "securefield" {
         return Some(Hit {
             gate: Gate::Passwords,
@@ -607,7 +629,7 @@ pub fn evaluate(policy: &Policy, act: &Act) -> Option<Hit> {
     let terminal = |bundle: &str| policy.terminals.iter().any(|t| t.eq_ignore_ascii_case(bundle));
     let runs = match act.verb.as_str() {
         "type" => terminal(bundle) || act.focus_terminal,
-        "key" => (terminal(bundle) || act.focus_terminal) && act.chord.as_deref().is_some_and(drives_terminal),
+        "key" => (terminal(bundle) || act.focus_terminal) && chord.as_deref().is_some_and(drives_terminal),
         "click" => terminal(bundle) && act.labels.iter().any(|l| l.control && (label_matches(&l.label, "paste") || label_matches(&l.label, "run"))),
         "drag" => terminal(&act.drop_app.0) || act.focus_terminal,
         _ => false,
@@ -634,15 +656,17 @@ pub fn evaluate(policy: &Policy, act: &Act) -> Option<Hit> {
                 });
             }
         }
-        if let Some(chord) = &act.chord {
-            if let Some(r) = rules.chords.iter().find(|r| chord_rule_matches(r, chord, bundle)) {
+        if let Some(chord) = &chord {
+            // One app's Delete is about a message or a file, not about letters.
+            let letters = is_delete(chord) && (act.editing || takes_text(&act.focus_role));
+            if let Some(r) = rules.chords.iter().find(|r| chord_rule_matches(r, chord, bundle) && !(letters && r.contains('@'))) {
                 return Some(Hit { gate, why: format!("the key {chord} matches \"{r}\""), place: None, rule: Rule::Other });
             }
         }
     }
 
     // 3. Return in a chat sends the message.
-    if let Some(chord) = &act.chord {
+    if let Some(chord) = &chord {
         if is_return(chord) && act.focus_role != "searchfield" {
             let chat_app = policy.chat_apps.iter().any(|a| a.eq_ignore_ascii_case(bundle));
             let chat_place = policy
@@ -818,6 +842,43 @@ mod tests {
         let mut act = key("return", "com.google.Chrome");
         act.url = "https://web.whatsapp.com/".into();
         assert_eq!(gate_of(&act), Some(Gate::Sending));
+    }
+
+    #[test]
+    fn delete_asks_for_a_message_and_not_for_a_letter() {
+        for (chord, app, role, stops) in [
+            ("cmd+delete", "com.apple.finder", "row", true),
+            ("alt+cmd+delete", "com.apple.finder", "row", true),
+            ("cmd+delete", "com.apple.finder", "textfield", false),
+            ("delete", "com.apple.mail", "row", true),
+            ("cmd+delete", "com.apple.mail", "row", true),
+            ("delete", "com.apple.mail", "textarea", false),
+            ("delete", "com.apple.TextEdit", "textarea", false),
+            ("cmd+shift+delete", "com.google.Chrome", "textfield", true),
+        ] {
+            let mut act = key(chord, app);
+            act.focus_role = role.into();
+            assert_eq!(gate_of(&act), stops.then_some(Gate::Destructive), "{chord} in {app} on {role}");
+        }
+        let mut compose = key("delete", "com.apple.mail");
+        compose.focus_role = "webarea".into();
+        assert_eq!(gate_of(&compose), Some(Gate::Destructive), "a message that is only shown");
+        compose.editing = true;
+        assert_eq!(gate_of(&compose), None, "one that is being written");
+    }
+
+    #[test]
+    fn return_and_space_press_what_has_the_focus() {
+        for chord in ["return", "fn+return", "space"] {
+            let mut act = key(chord, "com.apple.Safari");
+            act.focus_role = "button".into();
+            assert_eq!(gate_of(&act), None);
+            act.labels = control("Pay now");
+            assert_eq!(gate_of(&act), Some(Gate::Money), "{chord}");
+        }
+        let mut enter = key("fn+return", "net.whatsapp.WhatsApp");
+        enter.focus_role = "textarea".into();
+        assert_eq!(gate_of(&enter), Some(Gate::Sending), "the number pad's Enter sends too");
     }
 
     #[test]

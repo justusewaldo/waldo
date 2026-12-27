@@ -99,6 +99,7 @@ struct Focus {
     short: String,
     label: String,
     terminal: bool,
+    editing: bool,
     waldo: bool,
 }
 
@@ -133,6 +134,7 @@ fn focus_in(app: &AppInfo) -> Focus {
     let owner = el.pid().filter(|p| *p != app.pid).and_then(apps::resolve);
     Focus {
         terminal: says_terminal(app, &el, &d.label),
+        editing: ax::edits_text(&el, &d.short),
         waldo: owner.is_some_and(|a| gate::is_waldo(&a.bundle, &a.name)),
         short: d.short,
         label: d.label,
@@ -568,6 +570,33 @@ impl Executor {
         let mut act = self.act(verb, app);
         act.focus_role = focus.short.clone();
         act.focus_terminal = focus.terminal;
+        act.editing = focus.editing;
+        Ok(act)
+    }
+
+    /// One key press, with what it presses. Return and Space press the control
+    /// that has the focus. Return in a field presses the window's default
+    /// button, or the button of the web form around the field.
+    fn chord_act(&mut self, app: &AppInfo, focus: &Focus, chord: &str) -> Result<Act, String> {
+        let mut act = self.keyed("key", app, focus)?;
+        act.chord = Some(chord.to_string());
+        let (space, ret) = (chord.ends_with("space"), chord.ends_with("return"));
+        if !space && !ret {
+            return Ok(act);
+        }
+        if let Some(el) = focus.el.as_ref().filter(|_| ax::press_by_point(&focus.short) && focus.short != "combobox") {
+            let name = ax::name_of(el);
+            act.unlabelled = name.is_empty();
+            act.labels.push(Labeled { label: name, control: true });
+        }
+        if ret {
+            let mut buttons = self.default_button(app);
+            if buttons.is_empty() && gate::takes_text(&focus.short) && focus.short != "textarea" {
+                let around = focus.el.as_ref().map(ax::form_buttons).unwrap_or_default();
+                buttons.extend(around.into_iter().map(|label| Labeled { label, control: true }));
+            }
+            act.labels.extend(buttons);
+        }
         Ok(act)
     }
 
@@ -1318,8 +1347,12 @@ impl Executor {
             if waldo_at(x, y) {
                 return Err(gate::WALDO_IS_OFF_LIMITS.into());
             }
-            let act = self.act("focus", &app);
-            let ft = self.pass_gate(&act, "Put the focus on the field at that point.")?;
+            // This clicks, so on a button it is a click like any other.
+            let mut act = self.act("focus", &app);
+            if let Some((chain, true)) = hit.as_ref().filter(|h| !gate::takes_text(&h.describe().short)).map(ax::label_chain) {
+                act.labels = chain.into_iter().map(|label| Labeled { label, control: true }).collect();
+            }
+            let ft = self.pass_gate(&act, "Click at that point to type there.")?;
             self.aim(
                 ActionHint::new(ActionKind::Type, format!("Typing {chars} characters"))
                     .at(x, y)
@@ -1388,7 +1421,8 @@ impl Executor {
         if let Some(Target::Node { el, pid, short, label, .. }) = &target {
             let app = apps::resolve(*pid).ok_or("the app of that element is gone. Call see again.")?;
             let what = Self::describe_target(short, label);
-            let act = self.act("focus", &app);
+            let mut act = self.act("focus", &app);
+            act.labels = vec![Labeled { label: label.clone(), control: ax::is_control(short) && !gate::takes_text(short) }];
             let ft = self.pass_gate(&act, &format!("Put the focus on {what}."))?;
             if !aimed {
                 self.aim(
@@ -1451,13 +1485,7 @@ impl Executor {
         let field = focus.name();
         let had = focused.as_ref().and_then(|f| f.text("AXValue")).map(|v| v.chars().count());
         let act = self.keyed("type", &front, &focus)?;
-        let ret = (enter || text.contains('\n')).then(|| {
-            let mut ret = act.clone();
-            ret.verb = "key".into();
-            ret.chord = Some("return".into());
-            ret.labels = self.default_button(&front);
-            ret
-        });
+        let ret = if enter || text.contains('\n') { Some(self.chord_act(&front, &focus, "return")?) } else { None };
 
         // The text and its Return are one act to the person, so when both stop
         // for the same reason they get one question.
@@ -1617,9 +1645,7 @@ impl Executor {
     fn press_return(&mut self, run: &mut Typing, done: &str) -> Result<(), String> {
         self.typing_goes_on(run, done)?;
         let focus = focus_in(&run.front);
-        let mut act = self.keyed("key", &run.front, &focus)?;
-        act.chord = Some("return".into());
-        act.labels = self.default_button(&run.front);
+        let act = self.chord_act(&run.front, &focus, "return")?;
         let t = self.pass_once(&act, &format!("Press Return in {}.", focus.name()), "return", &mut run.okay)?;
         input::press(&t, &input::parse_chord("return")?);
         Ok(())
@@ -1660,7 +1686,6 @@ impl Executor {
                 return Err(format!("{} is in front, not {q}. No key was pressed.", front.name));
             }
         }
-        let base = self.act("key", &front);
         let mut pressed = 0usize;
         // Keys that spell out one text, in a password field or a terminal, get
         // one question for the whole list. Any other hard stop asks per key.
@@ -1672,18 +1697,10 @@ impl Executor {
         let all = legible(&format!("{}{}", names.join(", "), if repeat > 1 { format!(", {repeat} times") } else { String::new() }));
         for _ in 0..repeat {
             for chord in &chords {
+                // Read for each key: the one before may have moved the page.
                 let focus = focus_in(&front);
-                if focus.waldo {
-                    return Err(gate::WALDO_IS_OFF_LIMITS.into());
-                }
-                let mut act = base.clone();
-                act.chord = Some(chord.name.clone());
                 self.hide_text |= focus.secret() && gate::enters_text(&chord.name);
-                act.focus_role = focus.short;
-                act.focus_terminal = focus.terminal;
-                if chord.name == "return" {
-                    act.labels = self.default_button(&front);
-                }
+                let act = self.chord_act(&front, &focus, &chord.name)?;
                 let what = match self.hit(&act).map(|h| h.rule) {
                     Some(Rule::Password | Rule::Terminal) if names.len() * repeat > 1 => format!("Press {} keys, one after the other.", names.len() * repeat),
                     _ if gate::enters_text(&chord.name) && !chord.name.contains("cmd+") => "Type one character.".into(),

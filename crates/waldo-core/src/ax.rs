@@ -726,6 +726,44 @@ pub fn label_chain(el: &Element) -> (Vec<String>, bool) {
     (labels, false)
 }
 
+/// What a control is called: its own label, or the first text inside it. Many
+/// links and web buttons keep their words in a child.
+pub fn name_of(el: &Element) -> String {
+    let own = el.describe().label;
+    if !own.is_empty() {
+        return own;
+    }
+    let opts = WalkOpts { max_visited: 25, max_depth: 6, budget: Duration::from_millis(80), clip: None };
+    walk(el, &opts).nodes.into_iter().map(|n| n.label).find(|l| !l.is_empty()).unwrap_or_default()
+}
+
+/// The buttons of the form around a field: what Return may press in a web
+/// page, which has no default button of its own. The first thing around the
+/// field that holds a button counts as its form, and only with a few of them:
+/// past that it is most likely the page and not a form.
+pub fn form_buttons(field: &Element) -> Vec<String> {
+    let opts = WalkOpts { max_visited: 150, max_depth: 12, budget: Duration::from_millis(120), clip: None };
+    let mut cur = field.element("AXParent");
+    for _ in 0..8 {
+        let Some(e) = cur else { break };
+        if matches!(e.text("AXRole").as_deref(), Some("AXWebArea" | "AXWindow" | "AXApplication")) {
+            break;
+        }
+        let found: Vec<String> = walk(&e, &opts).nodes.into_iter().filter(|n| n.short == "button" && n.enabled).map(|n| n.label).collect();
+        if !found.is_empty() {
+            return if found.len() <= 4 { found } else { Vec::new() };
+        }
+        cur = e.element("AXParent");
+    }
+    Vec::new()
+}
+
+/// True when the focus is in text the person could edit, a web page's
+/// included. Mail writes its messages in one.
+pub fn edits_text(el: &Element, short: &str) -> bool {
+    crate::rules::takes_text(short) || ["AXHighestEditableAncestor", "AXEditableAncestor"].iter().any(|a| el.element(a).is_some())
+}
+
 /// The control a click at a point means, when it can be pressed through
 /// accessibility: the element under the point, or the first control around
 /// it (the point often lands on an icon or a text inside a button).
