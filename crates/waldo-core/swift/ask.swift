@@ -6,10 +6,14 @@
 //   11  allow for some minutes
 //   12  stop everything
 //
-// Two rules make it safe to show while the person is typing elsewhere:
+// Three rules make it safe to show while the person is busy elsewhere:
 //   1. The panel never takes the keyboard. No key can answer it.
 //   2. Allow needs a real click. A click posted by software, or a press
 //      sent through the accessibility API, is refused.
+//   3. For the first second no button works. A click meant for what was there
+//      before the panel must not answer it.
+//
+// --selftest checks the third rule and exits. It shows nothing.
 
 import AppKit
 
@@ -20,6 +24,12 @@ var body = ""
 var timeout = 120
 var minutes = 0
 var probe = false
+var selftest = false
+
+/// How long the panel is up before it takes an answer.
+let settle: TimeInterval = 1
+
+func takesAnswer(after shown: TimeInterval) -> Bool { shown >= settle }
 
 var args = Array(CommandLine.arguments.dropFirst())
 while !args.isEmpty {
@@ -30,8 +40,15 @@ while !args.isEmpty {
     case "--timeout": timeout = args.isEmpty ? timeout : (Int(args.removeFirst()) ?? timeout)
     case "--minutes": minutes = args.isEmpty ? minutes : (Int(args.removeFirst()) ?? minutes)
     case "--probe": probe = true
+    case "--selftest": selftest = true
     default: break
     }
+}
+
+if selftest {
+    let ok = !takesAnswer(after: 0) && !takesAnswer(after: 0.9) && takesAnswer(after: 1)
+    print(ok ? "selftest ok" : "selftest failed")
+    exit(ok ? 0 : 1)
 }
 
 /// What kind of click is being handled right now.
@@ -59,6 +76,9 @@ final class Controller: NSObject {
     var remaining = timeout
     let countdown = NSTextField(labelWithString: "")
     let note = NSTextField(labelWithString: "")
+    let shown = Date()
+
+    var early: Bool { !takesAnswer(after: Date().timeIntervalSince(shown)) }
 
     func tick() {
         // Waldo is gone, so nobody waits for this answer: it counts as no.
@@ -68,11 +88,12 @@ final class Controller: NSObject {
         remaining -= 1
     }
 
-    @objc func deny(_ sender: Any?) { exit(0) }
+    @objc func deny(_ sender: Any?) { if !early { exit(0) } }
 
-    @objc func stop(_ sender: Any?) { exit(12) }
+    @objc func stop(_ sender: Any?) { if !early { exit(12) } }
 
     @objc func allow(_ sender: Any?) {
+        if early { return }
         let click = currentClick()
         if probe {
             // Probe mode reports every press and stays open until it times out.
@@ -105,6 +126,7 @@ func button(_ text: String, _ action: Selector) -> NSButton {
     let b = NSButton(title: text, target: controller, action: action)
     b.bezelStyle = .rounded
     b.refusesFirstResponder = true
+    b.isEnabled = false
     return b
 }
 
@@ -175,4 +197,8 @@ NSSound(named: "Funk")?.play()
 controller.tick()
 let timer = Timer(timeInterval: 1, repeats: true) { _ in controller.tick() }
 RunLoop.main.add(timer, forMode: .common)
+let opens = Timer(timeInterval: settle, repeats: false) { _ in
+    for case let b as NSButton in buttons.views { b.isEnabled = true }
+}
+RunLoop.main.add(opens, forMode: .common)
 app.run()

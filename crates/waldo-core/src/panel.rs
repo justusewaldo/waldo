@@ -92,6 +92,7 @@ mod tests {
     fn the_embedded_source_is_the_panel() {
         assert!(SOURCE.contains("NSPanel") || SOURCE.contains("NSWindow"));
         assert!(SOURCE.contains("Waldo"));
+        assert!(SOURCE.contains("let agentTag: Int64 = 0x05C7_1A6E") && crate::input::EVENT_TAG == 0x05C7_1A6E, "one mark for posted events");
     }
 
     #[test]
@@ -101,6 +102,9 @@ mod tests {
         build(&dest).expect("swiftc builds the panel");
         let mode = fs::metadata(&dest).unwrap().permissions().mode();
         assert!(mode & 0o111 != 0, "the panel is executable");
+        #[allow(clippy::disallowed_methods)] // runs the panel's own rule check, which shows nothing
+        let out = std::process::Command::new(&dest).arg("--selftest").output().expect("the panel runs");
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "selftest ok", "no answer counts in the first second");
         assert!(!dir.join(format!("{NAME}.swift")).exists(), "the source is cleaned up");
         assert!(!dir.join(format!("{NAME}.building")).exists(), "nothing half built is left");
         let _ = fs::remove_dir_all(&dir);
