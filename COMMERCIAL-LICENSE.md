@@ -10,7 +10,7 @@ You need it to use Waldo to make money, or for a business. [LICENSE](LICENSE) al
 
 US$99 for each machine, for each year, in US dollars. You pay for a year at a time. The price does not depend on how much you use Waldo. Tax is added where the law asks for it.
 
-Pay here: [HOW TO PAY]. You accept these terms when you pay. Your invoice is your proof, so keep it.
+Payments are coming soon. We will announce them with a version release. Until then, a business that wants a license after its trial writes to info@veso.ai. You accept these terms when you pay. Your invoice is your proof, so keep it.
 
 ## One machine
 
@@ -39,7 +39,7 @@ We do not promise how often a new version comes.
 
 A license renews by itself each year, at the price for that year, until you cancel. We write to you at least 30 days before each renewal, with the date, the price, and how to cancel.
 
-Cancel at any time: [HOW TO CANCEL]. It costs nothing. Your license then runs to the end of the year you paid for.
+Cancel at any time: write to info@veso.ai. It costs nothing. Your license then runs to the end of the year you paid for.
 
 A new price or new terms start at your next renewal, and only if we wrote to you at least 30 days before it. A year you have paid for does not change.
 

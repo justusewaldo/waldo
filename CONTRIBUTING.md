@@ -21,8 +21,6 @@ Rules:
 
 ## Your work stays yours
 
-<!-- FOR A LAWYER: these terms for contributors. -->
-
 You keep the copyright in what you send. You license it to us and to everyone under [Apache 2.0](licenses/Apache-2.0.txt), so we may also sell it as part of Waldo. If your employer owns your work, get their yes first.
 
 Way past a hard stop? [SECURITY.md](SECURITY.md), not an issue. Be kind: [code of conduct](CODE_OF_CONDUCT.md).

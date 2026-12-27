@@ -61,10 +61,14 @@ for bin in "$APP"/Contents/MacOS/* "$APP"/Contents/Helpers/*; do
     if otool -L "$bin" | awk 'NR > 1 { print $1 }' | grep -qvE '^(/usr/lib|/System/Library)/'; then fail "$name needs a library that macOS does not have."; fi
 done
 
+echo "Checking the license files"
+scripts/check-license.sh "$APP"
+
 echo "Making the DMG"
 mkdir "$WORK/dmg"
 ditto "$APP" "$WORK/dmg/Waldo.app"
 ln -s /Applications "$WORK/dmg/Applications"
+cp LICENSE "$WORK/dmg/License.txt"
 hdiutil create -quiet -volname Waldo -srcfolder "$WORK/dmg" -fs APFS -format UDZO "$DMG"
 if [ "$SIGN" != "-" ]; then
     codesign --sign "$SIGN" --timestamp --identifier com.justusewaldo.waldo.dmg "$DMG"
