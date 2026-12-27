@@ -1,7 +1,7 @@
 //! Codex, on the person's ChatGPT plan.
 
 use super::{home, Connector, Login, Turn};
-use crate::harness::{api_key, cut, for_a_person, instructions, result_text, tool_line, Agent, Ev, Reader, Server, Thinking};
+use crate::harness::{api_key, cut, for_a_person, instructions, result_text, tool_line, Agent, Ev, Line, Reader, Server, Thinking};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -24,6 +24,7 @@ pub static CONNECTOR: Connector = Connector {
     prepare,
     build,
     read: Reader::codex,
+    forgets: true,
 };
 
 /// Codex must be signed in with ChatGPT, not an API key.
@@ -45,7 +46,9 @@ fn prepare(bin: &Path, _: &Server) -> Result<PathBuf, String> {
 
 fn build(cmd: &mut Command, turn: &Turn) {
     let Turn { task, thinking, server, .. } = *turn;
-    cmd.args(["exec", "--json", "--skip-git-repo-check"]);
+    // Ephemeral: it writes no session to disk. Waldo hands over the earlier
+    // words himself, so there is nothing to resume.
+    cmd.args(["exec", "--json", "--skip-git-repo-check", "--ephemeral"]);
     // Waldo replaces every MCP server the person set up, for this run only.
     cmd.arg("-c").arg(format!("mcp_servers={{waldo={}}}", codex_server(server)));
     cmd.arg("-c").arg(format!("developer_instructions={}", toml_string(&instructions())));
@@ -58,9 +61,6 @@ fn build(cmd: &mut Command, turn: &Turn) {
     }
     if let Some(model) = task.model {
         cmd.args(["--model", model]);
-    }
-    if let Some(id) = task.resume {
-        cmd.args(["resume", id]);
     }
     cmd.arg("--").arg(task.text);
 }
@@ -122,7 +122,7 @@ impl Reader {
                     out.push(self.tool(tool_line("Bash", &json!({ "command": item["command"] }))));
                 }
                 "web_search" => {
-                    out.push(self.tool(format!("search {}", cut(item["query"].as_str().unwrap_or(""), 80)).trim().to_string()));
+                    out.push(self.tool(Line::own(format!("search {}", cut(item["query"].as_str().unwrap_or(""), 80)).trim())));
                 }
                 _ => {}
             },

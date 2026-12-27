@@ -7,7 +7,7 @@ use waldo_runtime::exec::Executor;
 use waldo_runtime::gate::Policy;
 use waldo_runtime::harness::{self, Agent, Thinking};
 use waldo_runtime::linux_desktop::DesktopClient;
-use waldo_runtime::{android, env, exhaust, input, overlay, session, state};
+use waldo_runtime::{android, env, exhaust, history, input, overlay, session, state};
 
 fn yes_no(v: bool) -> &'static str {
     if v { "ok" } else { "unavailable" }
@@ -46,7 +46,7 @@ fn status() {
     }
     println!("Overlay:           {}", overlay::describe());
     if state::stopped() {
-        println!("Stop switch:       ON ({})", state::stop_reason());
+        println!("Stop switch:       ON. `waldo play` starts him again.");
     } else {
         println!("Stop switch:       off");
     }
@@ -56,17 +56,8 @@ fn status() {
     } else {
         println!("Bypass mode:       off");
     }
-    let ex = exhaust::Exhaust::load();
-    if exhaust::enabled() {
-        println!(
-            "Exhaust:           ON ({} controls, {} fields across {} scopes)",
-            ex.total_controls(),
-            ex.total_fields(),
-            ex.controls.len()
-        );
-    } else {
-        println!("Exhaust:           off");
-    }
+    println!("Exhaust:           {}", if exhaust::enabled() { "ON" } else { "off" });
+    println!("History:           {}. `waldo history`", history::keep().label());
     match session::current() {
         Some(t) => {
             let on = t["agent"].as_str().and_then(Agent::parse).map(Agent::name).unwrap_or("an AI");
@@ -337,54 +328,29 @@ fn bypass_cmd(args: &[String]) -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    state::set_bypass(mode, if mode { "waldo bypass on" } else { "waldo bypass off" });
+    state::set_bypass(mode);
     println!("Bypass permissions: {}.", if mode { "ON" } else { "off" });
     ExitCode::SUCCESS
 }
 
+/// `waldo exhaust [on|off]`: whether Waldo learns, in one session, which controls
+/// work. He keeps nothing of it after.
 fn exhaust_cmd(args: &[String]) -> ExitCode {
     match args.first().map(|s| s.trim().to_lowercase()).as_deref() {
-        None | Some("status") => {
-            let ex = exhaust::Exhaust::load();
-            println!(
-                "Exhaust: {} ({} verified controls, {} field rules in {}).",
-                if exhaust::enabled() { "ON" } else { "off" },
-                ex.total_controls(),
-                ex.total_fields(),
-                exhaust::path().display()
-            );
-            ExitCode::SUCCESS
-        }
-        Some("--json" | "json") => {
-            println!("{}", serde_json::to_string_pretty(&exhaust::Exhaust::load()).unwrap_or_default());
-            ExitCode::SUCCESS
-        }
-        Some("on" | "true" | "1" | "yes") => {
-            exhaust::set_enabled(true, "waldo exhaust on");
-            println!("Exhaust: ON.");
-            ExitCode::SUCCESS
-        }
-        Some("off" | "false" | "0" | "no") => {
-            exhaust::set_enabled(false, "waldo exhaust off");
-            println!("Exhaust: off.");
-            ExitCode::SUCCESS
-        }
-        Some("clear" | "reset") => {
-            exhaust::clear();
-            println!("Exhaust cleared.");
-            ExitCode::SUCCESS
-        }
-        Some("backfill") => {
-            let mut ex = exhaust::Exhaust::load();
-            let count = ex.backfill_from_audit();
-            println!("Backfilled {count} verified actions from audit.jsonl.");
-            ExitCode::SUCCESS
-        }
+        None | Some("status") => {}
+        Some("on" | "true" | "1" | "yes") => drop(exhaust::set_enabled(true)),
+        Some("off" | "false" | "0" | "no") => drop(exhaust::set_enabled(false)),
         Some(_) => {
-            eprintln!("usage: waldo exhaust [status|on|off|clear|backfill|--json]");
-            ExitCode::from(2)
+            eprintln!("usage: waldo exhaust [on|off]");
+            return ExitCode::from(2);
         }
     }
+    if exhaust::enabled() {
+        println!("Exhaust: ON. In one session, Waldo puts controls that worked first. He forgets them when it ends.");
+    } else {
+        println!("Exhaust: off. Waldo does not learn which controls work.");
+    }
+    ExitCode::SUCCESS
 }
 
 fn discover_cmd(args: &[String]) -> ExitCode {
@@ -395,7 +361,6 @@ fn discover_cmd(args: &[String]) -> ExitCode {
     if as_json {
         let out = json!({
             "version": snap.version,
-            "fetched_at": snap.fetched_at,
             "degraded": snap.degraded,
             "cache_file": discovery::cache_file().display().to_string(),
             "proxy_sanitized": {
@@ -431,14 +396,12 @@ pub fn run(args: &[String], help: &str) -> ExitCode {
         }
         Some("discover") => discover_cmd(&args[1..]),
         Some("stop") => {
-            let reason = if args.len() > 1 { args[1..].join(" ") } else { "waldo stop".to_string() };
-            state::stop(&reason);
+            state::stop();
             println!("Stopped. Every tool refuses until `waldo play`.");
             ExitCode::SUCCESS
         }
         Some("pause") => {
-            let reason = if args.len() > 1 { args[1..].join(" ") } else { "waldo pause".to_string() };
-            if state::pause(&reason) {
+            if state::pause() {
                 println!("Paused. Tool calls wait until `waldo play`.");
             } else {
                 println!("Waldo is stopped. `waldo play` starts him again.");
@@ -446,7 +409,7 @@ pub fn run(args: &[String], help: &str) -> ExitCode {
             ExitCode::SUCCESS
         }
         Some("resume") | Some("play") => {
-            if state::resume() {
+            if state::play() {
                 println!("Playing. Waldo carries on.");
             } else {
                 println!("Waldo was not paused or stopped.");
@@ -491,15 +454,6 @@ pub fn run(args: &[String], help: &str) -> ExitCode {
                     ExitCode::from(1)
                 }
             }
-        }
-        Some("log") => {
-            let count = args.get(1).and_then(|n| n.parse().ok()).unwrap_or(20);
-            let text = std::fs::read_to_string(state::audit_path()).unwrap_or_default();
-            let lines: Vec<&str> = text.lines().collect();
-            for line in &lines[lines.len().saturating_sub(count)..] {
-                println!("{line}");
-            }
-            ExitCode::SUCCESS
         }
         _ => {
             println!("{help}");

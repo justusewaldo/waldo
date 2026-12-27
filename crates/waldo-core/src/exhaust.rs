@@ -1,7 +1,8 @@
-//! Exhaust: what Waldo learns from his own tool calls as you use him.
+//! Exhaust: what Waldo learns from his own tool calls while one session lasts.
+//! It lives in memory only, and is gone when the session is.
 //!
 //! Zero LLM calls and zero fuzzy guessing. Every verified `click` and `type`
-//! leaves deterministic exhaust in `~/Library/Application Support/Waldo/exhaust.json`:
+//! teaches him:
 //!
 //! 1. **Verified controls** per `(app, domain)`: pinned at rank 0 in `see`, so
 //!    controls you actually use never get pushed past the 40-element cut by
@@ -13,11 +14,8 @@
 //!    after a helper window had focus.
 
 use crate::state;
-use serde::{Deserialize, Serialize};
-use serde_json::json;
 use std::collections::BTreeMap;
-use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 const MAX_CONTROLS_PER_SCOPE: usize = 64;
 
@@ -35,39 +33,26 @@ const INTERACTIVE_ROLES: &[&str] = &[
     "slider",
 ];
 
-fn is_false(b: &bool) -> bool {
-    !*b
-}
-
 /// What Waldo has learned about a specific text field.
-#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct FieldMem {
     /// `Some(true)` when `AXValue` direct set stuck; `Some(false)` when the
     /// field ignored it and needed keystrokes.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub set_works: Option<bool>,
     /// True when the field holds pre-filled or signature text that should be
     /// cleared before typing new text.
-    #[serde(default, skip_serializing_if = "is_false")]
     pub needs_clear: bool,
 }
 
-/// Persistent exhaust stored in `exhaust.json`.
-#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+/// What one session has learned.
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Exhaust {
     /// `"<app>|<domain>"` -> `"<role>:<label>"` -> verified hit count.
-    #[serde(default)]
     pub controls: BTreeMap<String, BTreeMap<String, u32>>,
     /// `"<app>|<domain>|<role>|<label>"` -> learned field behavior.
-    #[serde(default)]
     pub fields: BTreeMap<String, FieldMem>,
     /// Last regular app seen in front.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_app: Option<String>,
-}
-
-pub fn path() -> PathBuf {
-    state::dir().join("exhaust.json")
 }
 
 fn off_file() -> PathBuf {
@@ -94,35 +79,8 @@ pub fn enabled_with(env: impl Fn(&str) -> Option<String>, off_exists: bool) -> b
 }
 
 /// Turns exhaust mode on or off across sessions. Returns true if changed.
-pub fn set_enabled(on: bool, reason: &str) -> bool {
-    let was_off = off_file().exists();
-    if on {
-        let _ = fs::remove_file(off_file());
-        if was_off {
-            state::audit(json!({ "event": "exhaust", "state": "on", "reason": reason }));
-        }
-        was_off
-    } else {
-        let tmp = off_file().with_extension("writing");
-        if fs::write(&tmp, format!("{} {}\n", state::now(), reason)).is_ok() {
-            let _ = fs::rename(&tmp, off_file());
-        }
-        if !was_off {
-            state::audit(json!({ "event": "exhaust", "state": "off", "reason": reason }));
-        }
-        !was_off
-    }
-}
-
-/// Deletes `exhaust.json` so Waldo starts fresh. Returns true if a file was removed.
-pub fn clear() -> bool {
-    let p = path();
-    let existed = p.exists();
-    let _ = fs::remove_file(p);
-    if existed {
-        state::audit(json!({ "event": "exhaust", "state": "cleared" }));
-    }
-    existed
+pub fn set_enabled(on: bool) -> bool {
+    state::set_switch(&off_file(), !on)
 }
 
 /// Extracts the domain host from a URL, or `"*"` when there is none.
@@ -197,42 +155,6 @@ fn field_key(app: &str, domain: &str, role: &str, label: &str) -> String {
 }
 
 impl Exhaust {
-    /// Loads `exhaust.json` from `state::dir()`, or returns an empty `Exhaust`.
-    pub fn load() -> Self {
-        Self::load_from(&path())
-    }
-
-    pub fn load_from(src: &Path) -> Self {
-        fs::read_to_string(src)
-            .ok()
-            .and_then(|s| serde_json::from_str(&s).ok())
-            .unwrap_or_default()
-    }
-
-    /// Writes `exhaust.json` atomically via a `.writing` rename.
-    pub fn save(&self) {
-        self.save_to(&path());
-    }
-
-    pub fn save_to(&self, dest: &Path) {
-        let tmp = dest.with_extension("writing");
-        if let Ok(body) = serde_json::to_string_pretty(self) {
-            if state::write_private(&tmp, body.as_bytes()).is_ok() {
-                let _ = fs::rename(&tmp, dest);
-            }
-        }
-    }
-
-    /// Total number of verified controls stored across all apps and domains.
-    pub fn total_controls(&self) -> usize {
-        self.controls.values().map(BTreeMap::len).sum()
-    }
-
-    /// Total number of learned field rules stored across all apps and domains.
-    pub fn total_fields(&self) -> usize {
-        self.fields.len()
-    }
-
     /// How many times `(role, label)` has succeeded in `(app, domain)`.
     /// Returns 0 when exhaust mode is off.
     pub fn control_hits(&self, app: &str, domain: &str, role: &str, label: &str) -> u32 {
@@ -270,7 +192,6 @@ impl Exhaust {
         }
         let entry = map.entry(ck).or_insert(0);
         *entry = entry.saturating_add(1);
-        self.save();
     }
 
     /// Looks up learned field behavior for `(app, domain, role, label)`.
@@ -315,7 +236,6 @@ impl Exhaust {
         if let Some(nc) = needs_clear {
             mem.needs_clear = nc;
         }
-        self.save();
     }
 
     /// Remembers the last regular app so `see {}` can fall back to it when
@@ -330,7 +250,6 @@ impl Exhaust {
         }
         if self.last_app.as_deref() != Some(name) {
             self.last_app = Some(name.to_string());
-            self.save();
         }
     }
 
@@ -340,128 +259,6 @@ impl Exhaust {
         }
         self.last_app.as_deref()
     }
-
-    /// Backfills `exhaust.json` from historical tool events in `audit.jsonl`.
-    /// Returns the number of verified actions imported.
-    pub fn backfill_from_audit(&mut self) -> usize {
-        let Ok(text) = fs::read_to_string(state::audit_path()) else {
-            return 0;
-        };
-        let mut imported = 0usize;
-        let mut cur_app = String::new();
-        let mut cur_dom = String::from("*");
-
-        for line in text.lines() {
-            let Ok(ev) = serde_json::from_str::<serde_json::Value>(line) else {
-                continue;
-            };
-            let Some(tool) = ev.get("tool").and_then(|v| v.as_str()) else {
-                continue;
-            };
-            let ok = ev.get("ok").and_then(|v| v.as_bool()).unwrap_or(false);
-            if !ok {
-                continue;
-            }
-            let args = ev.get("args").cloned().unwrap_or_else(|| json!({}));
-            let res = ev.get("result").and_then(|v| v.as_str()).unwrap_or("");
-            if let Some(a) = args.get("app").and_then(|v| v.as_str()) {
-                if !a.starts_with("waldo-") {
-                    cur_app = a.to_string();
-                }
-            } else if tool == "see" {
-                if let Some(rest) = res.strip_prefix("front app: ") {
-                    if let Some(name) = rest.split(" (").next() {
-                        let name = name.trim();
-                        if !name.starts_with("waldo-") {
-                            cur_app = name.to_string();
-                        }
-                    }
-                }
-            }
-            if cur_app.is_empty() {
-                continue;
-            }
-            let combined = format!("{args} {res}");
-            if combined.contains("linkedin.com")
-                || combined.contains("LinkedIn")
-                || combined.contains("Send without a note")
-            {
-                cur_dom = "www.linkedin.com".into();
-            } else if combined.contains("mail.google.com")
-                || combined.contains("Message Body")
-                || combined.contains("To recipients")
-                || combined.contains("Discard draft")
-            {
-                cur_dom = "mail.google.com".into();
-            } else if combined.contains("calendar.google.com")
-                || (cur_app == "Google Chrome"
-                    && (combined.contains("Add description") || combined.contains("Guests")))
-            {
-                cur_dom = "calendar.google.com".into();
-            } else if cur_app != "Google Chrome" {
-                cur_dom = "*".into();
-            }
-
-            if !matches!(tool, "click" | "type")
-                || res.contains("No change was seen")
-                || res.contains("nothing in ")
-            {
-                continue;
-            }
-
-            let (role, label) = parse_role_label(&args, res);
-            if is_stable_control(&role, &label) {
-                let sk = scope_key(&cur_app, &cur_dom);
-                let ck = control_key(&role, &label);
-                *self.controls.entry(sk).or_default().entry(ck).or_insert(0) += 1;
-                imported += 1;
-            }
-            if tool == "type" && is_stable_control(&role, &label) {
-                let fk = field_key(&cur_app, &cur_dom, &role, &label);
-                if args.get("set").and_then(|v| v.as_bool()) == Some(true) {
-                    if res.contains("Verified: the field holds the new text") {
-                        self.fields.entry(fk.clone()).or_default().set_works = Some(true);
-                    } else if res.contains("did not take the direct value") {
-                        self.fields.entry(fk.clone()).or_default().set_works = Some(false);
-                    }
-                }
-                if args.get("clear").and_then(|v| v.as_bool()) == Some(true) {
-                    self.fields.entry(fk).or_default().needs_clear = true;
-                }
-            }
-            if tool == "click" && label.contains("Discard draft") {
-                let fk = field_key(&cur_app, &cur_dom, "textarea", "Message Body");
-                self.fields.entry(fk).or_default().needs_clear = true;
-            }
-            self.last_app = Some(cur_app.clone());
-        }
-        if imported > 0 {
-            self.save();
-        }
-        imported
-    }
-}
-
-fn parse_role_label(args: &serde_json::Value, res: &str) -> (String, String) {
-    let r = args.get("role").and_then(|v| v.as_str()).unwrap_or("");
-    let l = args.get("label").and_then(|v| v.as_str()).unwrap_or("");
-    if !r.is_empty() && !l.is_empty() {
-        return (r.to_string(), l.to_string());
-    }
-    for marker in ["Pressed ", "Clicked ", "into ", "Set "] {
-        if let Some(idx) = res.find(marker) {
-            let after = &res[idx + marker.len()..];
-            if let Some(q1) = after.find(" \"") {
-                let role = after[..q1].trim();
-                let rest = &after[q1 + 2..];
-                if let Some(q2) = rest.find('"') {
-                    let label = &rest[..q2];
-                    return (role.to_string(), label.to_string());
-                }
-            }
-        }
-    }
-    (r.to_string(), l.to_string())
 }
 
 #[cfg(test)]
@@ -494,41 +291,24 @@ mod tests {
     }
 
     #[test]
-    fn exhaust_records_and_persists_controls_and_fields() {
-        let file = std::env::temp_dir().join(format!("waldo-exhaust-{}.json", std::process::id()));
-        let _ = fs::remove_file(&file);
-
-        let mut ex = Exhaust::load_from(&file);
-        assert_eq!(ex.total_controls(), 0);
-
-        let sk = scope_key("Google Chrome", "mail.google.com");
-        let ck = control_key("button", "Compose");
-        *ex.controls.entry(sk).or_default().entry(ck).or_insert(0) += 2;
-        ex.fields.insert(
-            field_key("Google Chrome", "mail.google.com", "textarea", "Message Body"),
-            FieldMem { set_works: Some(false), needs_clear: true },
-        );
-        ex.last_app = Some("Google Chrome".into());
-        ex.save_to(&file);
-        assert_eq!(std::os::unix::fs::PermissionsExt::mode(&fs::metadata(&file).unwrap().permissions()) & 0o777, 0o600);
-
-        let reloaded = Exhaust::load_from(&file);
-        assert_eq!(
-            reloaded.control_hits("Google Chrome", "mail.google.com", "button", "Compose"),
-            2
-        );
-        let fm = reloaded
-            .field("Google Chrome", "mail.google.com", "textarea", "Message Body")
-            .expect("field memory saved");
-        assert_eq!(fm.set_works, Some(false));
-        assert!(fm.needs_clear);
-        assert_eq!(reloaded.last_app(), Some("Google Chrome"));
+    fn a_session_learns_and_leaves_no_file() {
+        let _turn = state::TEST_HOME.lock().unwrap_or_else(|e| e.into_inner());
+        let home = std::env::temp_dir().join(format!("waldo-exhaust-{}", std::process::id()));
+        std::env::set_var("WALDO_HOME", &home);
+        let mut ex = Exhaust::default();
+        ex.record_app("Google Chrome");
+        ex.record_control("Google Chrome", "mail.google.com", "button", "Compose");
+        ex.record_control("Google Chrome", "mail.google.com", "button", "Compose");
+        ex.record_field("Google Chrome", "mail.google.com", "textarea", "Message Body", Some(false), Some(true));
+        assert_eq!(ex.control_hits("Google Chrome", "mail.google.com", "button", "Compose"), 2);
+        assert_eq!(ex.field("Google Chrome", "mail.google.com", "textarea", "Message Body"), Some(FieldMem { set_works: Some(false), needs_clear: true }));
+        assert_eq!(ex.last_app(), Some("Google Chrome"));
+        assert_eq!(std::fs::read_dir(&home).unwrap().count(), 0, "what he learned is in memory only");
 
         assert!(!enabled_with(|_| Some("off".into()), false));
         assert!(enabled_with(|_| Some("on".into()), true));
         assert!(!enabled_with(|_| None, true));
         assert!(enabled_with(|_| None, false));
-
-        let _ = fs::remove_file(&file);
+        let _ = std::fs::remove_dir_all(&home);
     }
 }

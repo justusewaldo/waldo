@@ -23,9 +23,8 @@
 //!    [`run_prompt`] for streaming task execution with Waldo attached via MCP.
 
 use crate::env;
-use crate::harness::{cut, for_a_person, tool_line, Ev, Server, Thinking};
+use crate::harness::{cut, for_a_person, tool_line, Ev, Line, Server, Thinking};
 use crate::session::{self, PipeCapture};
-use crate::trace;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::HashSet;
@@ -614,7 +613,7 @@ pub fn parse_probe_responses(
 /// Formats an ACP `tool_call` or `tool_call_update` payload as a concise Waldo
 /// step line (handles both `call_mcp_tool` used by `agy acp` and `waldo_<tool>`
 /// used by `opencode acp`).
-pub fn acp_tool_line(upd: &Value) -> Option<String> {
+pub fn acp_tool_line(upd: &Value) -> Option<Line> {
     let name = upd["name"].as_str().unwrap_or("");
     let title = upd["title"].as_str().unwrap_or("");
     let args = upd.get("args").or_else(|| upd.get("rawInput")).unwrap_or(&Value::Null);
@@ -744,20 +743,6 @@ impl TurnStream {
     }
 }
 
-fn parse_usage(result: &Value) -> Option<trace::Usage> {
-    let usage = result.get("usage")?;
-    let u = trace::Usage {
-        input: usage["inputTokens"].as_u64().unwrap_or(0),
-        output: usage["outputTokens"].as_u64().unwrap_or(0),
-        cache_read: usage["cachedReadTokens"].as_u64().unwrap_or(0),
-        cache_write: usage["cachedWriteTokens"].as_u64().unwrap_or(0),
-        reasoning: usage["thoughtTokens"].as_u64().unwrap_or(0),
-        cost_usd: None,
-        calls: 1,
-    };
-    (u.input > 0 || u.output > 0).then_some(u)
-}
-
 // ============================================================================
 // Layer 2: Process-Group Isolated Stdio Transport with RAII Drop
 // ============================================================================
@@ -884,17 +869,15 @@ impl Drop for AcpTransport {
 pub struct AcpClient {
     transport: AcpTransport,
     next_id: u64,
-    trace_io: bool,
 }
 
 impl AcpClient {
     /// Connects to an ACP stdio server in its own isolated process group.
-    pub fn connect(spec: &AcpSpec, extra_env: &[(String, String)], trace_io: bool) -> Result<Self, String> {
+    pub fn connect(spec: &AcpSpec, extra_env: &[(String, String)]) -> Result<Self, String> {
         let transport = AcpTransport::spawn(spec, extra_env)?;
         Ok(Self {
             transport,
             next_id: 1,
-            trace_io,
         })
     }
 
@@ -932,9 +915,6 @@ impl AcpClient {
                     let trimmed = line.trim();
                     if trimmed.is_empty() {
                         continue;
-                    }
-                    if self.trace_io {
-                        trace::cli_line(trimmed);
                     }
                     let Some(frame) = parse_frame(trimmed) else { continue };
                     match frame {
@@ -1107,7 +1087,7 @@ fn with_stderr(err: String, stderr: &str) -> String {
 /// per-model `session/set_config_option` calls. Always terminates and reaps
 /// the entire process group before returning.
 pub fn probe(spec: &AcpSpec, timeout: Duration) -> Result<AcpProbeResult, String> {
-    let mut client = AcpClient::connect(spec, &[], false)?;
+    let mut client = AcpClient::connect(spec, &[])?;
 
     let init = match client.initialize(timeout) {
         Ok(i) => i,
@@ -1190,19 +1170,8 @@ pub fn run_prompt(
     mut on_event: impl FnMut(Ev),
 ) -> Result<(), String> {
     let started = Instant::now();
-    trace::event(
-        "cli.command",
-        json!({
-            "protocol": "acp",
-            "program": run.spec.bin.display().to_string(),
-            "args": run.spec.args,
-            "dir": run.spec.cwd.display().to_string(),
-            "model": run.model,
-            "thinking": run.thinking.map(Thinking::id),
-        }),
-    );
 
-    let mut client = AcpClient::connect(run.spec, run.server.env, true)?;
+    let mut client = AcpClient::connect(run.spec, run.server.env)?;
     on_spawn(client.pgid());
 
     let mcp_env: Vec<Value> = run
@@ -1221,9 +1190,6 @@ pub fn run_prompt(
     let turn_result = run_prompt_session(&mut client, run, &mcp_servers, started, &mut on_event);
 
     let stderr = client.close();
-    if !stderr.trim().is_empty() {
-        trace::event("cli.stderr", json!({ "text": stderr }));
-    }
     turn_result.map_err(|e| with_stderr(e, &stderr))
 }
 
@@ -1315,10 +1281,7 @@ fn run_prompt_session(
     stream.flush(on_event);
 
     match prompt_outcome {
-        Ok(Ok(result)) => {
-            if let Some(u) = parse_usage(&result) {
-                trace::add_usage(&u);
-            }
+        Ok(Ok(_)) => {
             let secs = started.elapsed().as_secs_f64();
             let step_word = if stream.steps == 1 {
                 "1 step".to_string()
@@ -1466,13 +1429,13 @@ mod tests {
             "name": "call_mcp_tool",
             "args": { "ServerName": "waldo_3e87f8f7", "ToolName": "app", "Arguments": { "action": "list" } }
         });
-        assert_eq!(acp_tool_line(&agy).as_deref(), Some("app list"));
+        assert_eq!(acp_tool_line(&agy).map(|l| l.shown).as_deref(), Some("app list"));
 
         let oc = json!({
             "title": "waldo_click",
             "rawInput": { "label": "Save", "app": "Notes" }
         });
-        assert_eq!(acp_tool_line(&oc).as_deref(), Some("click \"Save\" in Notes"));
+        assert_eq!(acp_tool_line(&oc).map(|l| l.shown).as_deref(), Some("click \"Save\" in Notes"));
     }
 
     #[test]
@@ -1669,7 +1632,7 @@ done
         assert!(spawned_pgid > 1);
         assert!(events.contains(&Ev::Session("sess-42".into())));
         assert!(events.contains(&Ev::Say("Checking screen.".into())));
-        assert!(events.contains(&Ev::Tool("see Notes".into())));
+        assert!(events.contains(&Ev::Tool(tool_line("mcp__waldo__see", &json!({ "app": "Notes" })))));
         assert!(events.contains(&Ev::Say("Notes is open.".into())));
         assert!(matches!(
             events.last(),

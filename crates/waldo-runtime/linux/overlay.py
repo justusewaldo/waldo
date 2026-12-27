@@ -351,12 +351,12 @@ class OverlayApp:
     def write_pause(self, reason):
         if not self.home or self.stop_in_force():
             return
-        atomic_write(self.pause_file(), f"{iso_now()} {reason}\n")
+        atomic_write(self.pause_file(), "")
 
     def write_stop(self, reason):
         if not self.home:
             return
-        atomic_write(self.stop_file(), f"{iso_now()} {reason}\n")
+        atomic_write(self.stop_file(), "")
         try:
             os.remove(self.pause_file())
         except Exception:
@@ -376,7 +376,7 @@ class OverlayApp:
             self.force_bypass = now_on
             return
         if now_on:
-            atomic_write(self.bypass_file(), f"{iso_now()} {reason}\n")
+            atomic_write(self.bypass_file(), "")
         else:
             try:
                 os.remove(self.bypass_file())

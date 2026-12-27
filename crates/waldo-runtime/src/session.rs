@@ -45,14 +45,7 @@ pub fn me() -> i32 {
     unsafe { getpid() }
 }
 
-/// True while a process with this id exists.
-pub fn alive(pid: i32) -> bool {
-    if pid <= 0 {
-        return false;
-    }
-    let there = unsafe { kill(pid, 0) } == 0;
-    there || std::io::Error::last_os_error().raw_os_error() == Some(EPERM)
-}
+pub use crate::state::alive;
 
 /// True while any process in this group exists.
 pub fn group_alive(pgid: i32) -> bool {
@@ -342,9 +335,44 @@ pub fn asked_to_end() -> bool {
     ASKED_TO_END.load(Ordering::SeqCst)
 }
 
-/// What Waldo.app reads to know whether a task is running, and how to end it.
+/// What Waldo.app reads to know whether a task is running, and how to end it. It
+/// is there while a session is, and has nothing of the task in it.
 pub fn task_path() -> PathBuf {
-    crate::state::dir().join("task.json")
+    crate::state::run_dir().join("task.json")
+}
+
+/// What Waldo.app wrote about itself, while it is open: what macOS lets it do.
+pub fn app_now() -> Option<Value> {
+    for e in std::fs::read_dir(crate::state::run_dir()).ok()?.flatten() {
+        let name = e.file_name().to_string_lossy().to_string();
+        let pid = name.strip_prefix("app-").and_then(|r| r.strip_suffix(".json")).and_then(|p| p.parse().ok());
+        if pid.is_some_and(alive) {
+            return serde_json::from_str(&std::fs::read_to_string(e.path()).ok()?).ok();
+        }
+    }
+    None
+}
+
+/// Removes every file this process has in the run folder, and what a crash
+/// left there. For a process that is about to go without its `Drop`s.
+pub fn leave() {
+    let mine = |name: &str| name.split_once('-').and_then(|(_, r)| r.split(['-', '.']).next()?.parse().ok()) == Some(me());
+    for e in std::fs::read_dir(crate::state::run_dir()).into_iter().flatten().flatten() {
+        if mine(&e.file_name().to_string_lossy()) {
+            let _ = std::fs::remove_file(e.path());
+        }
+    }
+    if current().is_some_and(|t| t["pid"].as_i64() == Some(i64::from(me()))) {
+        let _ = std::fs::remove_file(task_path());
+    }
+    crate::state::sweep();
+}
+
+/// Clears the run folder of what a session that crashed left. When a session is
+/// going on, only the files of dead processes go.
+pub fn tidy() {
+    crate::state::sweep();
+    drop(Session::take());
 }
 
 /// The one session. Dropping it, or the process ending any way at all,
@@ -355,17 +383,21 @@ pub struct Session {
 }
 
 impl Session {
-    /// Takes the lock, or returns None while another session holds it.
+    /// Takes the lock, or returns None while another session holds it. What a
+    /// session that crashed told is cleared.
     pub fn take() -> Option<Session> {
-        Session::take_in(&crate::state::dir())
+        let s = Session::take_in(&crate::state::dir(), &crate::state::run_dir())?;
+        s.clear();
+        crate::state::sweep();
+        Some(s)
     }
 
-    fn take_in(dir: &Path) -> Option<Session> {
+    fn take_in(dir: &Path, run: &Path) -> Option<Session> {
         let file = OpenOptions::new().create(true).truncate(false).write(true).open(dir.join("task.lock")).ok()?;
         if unsafe { flock(file.as_raw_fd(), LOCK_EX | LOCK_NB) } != 0 {
             return None;
         }
-        Some(Session { _lock: file, task: dir.join("task.json") })
+        Some(Session { _lock: file, task: run.join("task.json") })
     }
 
     /// Says what the session is doing now, in one rename, so a reader never
@@ -389,7 +421,7 @@ impl Session {
     }
 
     fn write(&self, v: &Value) {
-        let tmp = self.task.with_extension("writing");
+        let tmp = self.task.with_file_name(format!("task-{}.writing", me()));
         if std::fs::write(&tmp, format!("{v}\n")).is_ok() {
             let _ = std::fs::rename(&tmp, &self.task);
         }
@@ -450,9 +482,9 @@ mod tests {
     fn only_one_session_holds_the_lock() {
         let home = std::env::temp_dir().join(format!("waldo-session-{}", std::process::id()));
         std::fs::create_dir_all(&home).unwrap();
-        let first = Session::take_in(&home).expect("the first session starts");
+        let first = Session::take_in(&home, &home).expect("the first session starts");
         // A second open of the same file is a second lock, as another process's would be.
-        assert!(Session::take_in(&home).is_none(), "a second session waits its turn");
+        assert!(Session::take_in(&home, &home).is_none(), "a second session waits its turn");
         first.tell("running", "gemini", Some(4242), None);
         let v = current_in(&home.join("task.json")).expect("this process is alive");
         assert_eq!((v["state"].as_str(), v["agent"].as_str(), v["group"].as_i64()), (Some("running"), Some("gemini"), Some(4242)));
@@ -460,7 +492,7 @@ mod tests {
         assert!(!home.join("task.json").exists(), "the end of a session clears what it told");
         // A process another test starts at this moment shares the lock until
         // it runs its own program, which closes it. Give that a moment.
-        let next = (0..100).find_map(|_| Session::take_in(&home).or_else(|| {
+        let next = (0..100).find_map(|_| Session::take_in(&home, &home).or_else(|| {
             std::thread::sleep(Duration::from_millis(10));
             None
         }));

@@ -9,7 +9,7 @@ use waldo_runtime::exec::Executor;
 use waldo_runtime::gate::Policy;
 use waldo_runtime::harness::{self, Agent, Target, Thinking};
 use waldo_runtime::session;
-use waldo_runtime::{apps, ax, exhaust, input, overlay, panel, screen, spend, state};
+use waldo_runtime::{apps, ax, exhaust, history, input, overlay, panel, screen, spend, state};
 
 fn yes_no(v: bool) -> &'static str {
     if v {
@@ -76,7 +76,7 @@ fn status() {
         Err(e) => println!("Gate policy:       BROKEN. Nothing will run. {e}"),
     }
     if state::stopped() {
-        println!("Stop switch:       ON ({})", state::stop_reason());
+        println!("Stop switch:       ON. `waldo play` starts him again.");
     } else {
         println!("Stop switch:       off");
     }
@@ -87,35 +87,13 @@ fn status() {
         zone(state::Zone::Corner),
         zone(state::Zone::Edge)
     );
-    println!(
-        "Records:           {} ({} sessions). `waldo sessions`, `waldo history`",
-        waldo_runtime::store::dir().display(),
-        waldo_runtime::store::session_ids().len()
-    );
-    if waldo_runtime::trace::enabled() {
-        println!("Traces:            ON, in each run's folder. `waldo traces`, `waldo usage`");
-    } else {
-        println!("Traces:            off. Waldo keeps no screenshots. `waldo traces on` records every run in full.");
-    }
-    if harness::stored_key(Agent::Gemini).is_some() {
-        println!("Your Gemini key:   {}, by Waldo's own count. `waldo budget`", spend::load().line());
-    }
+    println!("History:           {}. `waldo history`", history::keep().label());
     if state::bypassed() {
         println!("Bypass mode:       ON (hard stops do not ask)");
     } else {
         println!("Bypass mode:       off");
     }
-    let ex = exhaust::Exhaust::load();
-    if exhaust::enabled() {
-        println!(
-            "Exhaust:           ON ({} controls, {} fields across {} scopes)",
-            ex.total_controls(),
-            ex.total_fields(),
-            ex.controls.len()
-        );
-    } else {
-        println!("Exhaust:           off");
-    }
+    println!("Exhaust:           {}", if exhaust::enabled() { "ON" } else { "off" });
     match session::current() {
         Some(t) => {
             let on = t["agent"].as_str().and_then(Agent::parse).map(Agent::name).unwrap_or("an AI");
@@ -190,21 +168,21 @@ fn status() {
         found.push(format!("{} ({})", extra.id, if extra.acp_spec().is_some() { "acp" } else { "cli" }));
     }
     println!("AIs:               {}. `waldo discover`, `waldo use`, or `waldo key`.", found.join(", "));
-    // Waldo.app writes what it last saw from macOS.
-    if let Some(v) = std::fs::read_to_string(state::dir().join("app.json")).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()) {
-        // Older builds of the app wrote "claude" for the AI.
-        let ai = v["agent"] == true || v["claude"] == true;
-        let missing: Vec<&str> = [(v["accessibility"] == true, "Accessibility"), (v["screen_recording"] == true, "Screen Recording"), (ai, "an AI")]
-            .iter()
-            .filter(|(ok, _)| !ok)
-            .map(|(_, name)| *name)
-            .collect();
-        let when = v["checked"].as_str().unwrap_or("");
-        if missing.is_empty() {
-            println!("Waldo.app:         ready (checked {when})");
-        } else {
-            println!("Waldo.app:         needs {} (checked {when})", missing.join(", "));
-        }
+    println!("{}", app_line());
+}
+
+/// Waldo.app says what macOS lets it do in a file that is there while it runs.
+fn app_line() -> String {
+    let Some(v) = session::app_now() else { return "Waldo.app:         not open".into() };
+    let missing: Vec<&str> = [("accessibility", "Accessibility"), ("screen_recording", "Screen Recording"), ("agent", "an AI")]
+        .iter()
+        .filter(|(k, _)| v[*k] != true)
+        .map(|(_, name)| *name)
+        .collect();
+    if missing.is_empty() {
+        "Waldo.app:         ready".into()
+    } else {
+        format!("Waldo.app:         needs {}", missing.join(", "))
     }
 }
 
@@ -308,12 +286,10 @@ fn status_json(refresh: bool, cached_only: bool) {
         "stopped": state::stopped(),
         "paused": state::paused(),
         "bypass": state::bypassed(),
-        "traces": waldo_runtime::trace::enabled(),
+        "history": history::keep().id(),
         "corner_stop": state::zone_on(state::Zone::Corner),
         "edge_stop": state::zone_on(state::Zone::Edge),
-        "steer_waiting": state::steer_waiting(),
         "exhaust": exhaust::enabled(),
-        "spend": spend::load().line(),
         "proxy_sanitized": !proxy.remove.is_empty(),
         "task": session::current(),
         "agent": active_id,
@@ -350,7 +326,6 @@ fn discover_cmd(args: &[String]) -> ExitCode {
     if as_json {
         let out = json!({
             "version": snap.version,
-            "fetched_at": snap.fetched_at,
             "degraded": snap.degraded,
             "cache_file": discovery::cache_file().display().to_string(),
             "proxy_sanitized": {
@@ -589,35 +564,27 @@ fn key_cmd(args: &[String]) -> ExitCode {
     }
 }
 
-/// `waldo budget [MONTH] [--job N]`: what Waldo has spent on the person's own
-/// Gemini key this month, and the limits he stops at, in US dollars.
+/// `waldo budget [N]`: what one job may use of the person's own Gemini key, in US
+/// dollars.
 fn budget_cmd(args: &[String]) -> ExitCode {
-    let money = |w: Option<&String>| w.and_then(|w| w.trim_start_matches("US").trim_start_matches('$').parse::<f64>().ok()).filter(|n| n.is_finite() && *n >= 0.0);
-    let (mut month, mut job) = (None, None);
-    let mut i = 0;
-    while i < args.len() {
-        let (slot, at) = match args[i].as_str() {
-            "--month" => (&mut month, i + 1),
-            "--job" => (&mut job, i + 1),
-            _ => (&mut month, i),
-        };
-        *slot = money(args.get(at));
-        if slot.is_none() {
-            eprintln!("usage: waldo budget [MONTH] [--job N], in US dollars");
+    // `--job` was needed when there was a limit for the month too.
+    if let Some(word) = args.iter().find(|a| *a != "--job") {
+        let n = word.trim_start_matches("US").trim_start_matches('$').parse::<f64>().ok().filter(|n| n.is_finite() && *n >= 0.0);
+        let Some(n) = n else {
+            eprintln!("usage: waldo budget [N], in US dollars for one job. 0 is no limit.");
             return ExitCode::from(2);
+        };
+        if let Err(e) = spend::set_job_limit(n) {
+            eprintln!("{e}");
+            return ExitCode::from(1);
         }
-        i = at + 1;
     }
-    let s = if month.is_some() || job.is_some() { spend::set_limits(month, job) } else { spend::load() };
-    println!("Your Gemini key:   {}, by Waldo's own count", s.line());
-    println!("Month limit:       {}. Waldo makes no more calls on the key after it.", spend::dollars(s.month_limit));
-    if s.job_limit > 0.0 {
-        println!("Job limit:         {}. A job that reaches it asks you before it goes on.", spend::dollars(s.job_limit));
-    } else {
-        println!("Job limit:         none");
+    match spend::job_limit() {
+        n if n > 0.0 => println!("Job limit: {}. A job that reaches it asks you before it goes on.", spend::dollars(n)),
+        _ => println!("Job limit: none"),
     }
-    println!("\nWaldo counts his own calls, from Google's list prices. Google's bill is the real one. Change the limits with `waldo budget 25 --job 2`.");
-    println!("This covers a Gemini key only. Runs on a Claude Code or Antigravity login use that plan, and other providers' keys have no limit here. Set one with the provider.");
+    println!("\nWaldo counts each job from Google's list prices, and forgets the count when the job ends. He keeps no total, so he has no limit for a day or a month. Set one with Google, whose bill is the real one.");
+    println!("This covers a Gemini key only. Runs on a Claude Code or Antigravity login use that plan, and other providers' keys have no limit here.");
     ExitCode::SUCCESS
 }
 
@@ -844,14 +811,6 @@ fn call(args: &[String]) -> ExitCode {
     }
 }
 
-fn log(count: usize) {
-    let text = std::fs::read_to_string(state::audit_path()).unwrap_or_default();
-    let lines: Vec<&str> = text.lines().collect();
-    for line in &lines[lines.len().saturating_sub(count)..] {
-        println!("{line}");
-    }
-}
-
 fn bypass_cmd(args: &[String]) -> ExitCode {
     let mode = match args.first().map(|s| s.trim().to_lowercase()).as_deref() {
         None => {
@@ -871,88 +830,33 @@ fn bypass_cmd(args: &[String]) -> ExitCode {
         }
     };
     if mode {
-        state::set_bypass(true, "waldo bypass on");
+        state::set_bypass(true);
         println!("Bypass permissions: ON. Waldo will not ask before money, sending, passwords, or destructive acts. Esc still pauses him, and Stop still stops him.");
     } else {
-        state::set_bypass(false, "waldo bypass off");
+        state::set_bypass(false);
         println!("Bypass permissions: off. Waldo asks before money, sending, passwords, and destructive acts.");
     }
     ExitCode::SUCCESS
 }
 
+/// `waldo exhaust [on|off]`: whether Waldo learns, in one session, which controls
+/// work. He keeps nothing of it after.
 fn exhaust_cmd(args: &[String]) -> ExitCode {
     match args.first().map(|s| s.trim().to_lowercase()).as_deref() {
-        None | Some("status") => {
-            let ex = exhaust::Exhaust::load();
-            if exhaust::enabled() {
-                println!(
-                    "Exhaust: ON ({} verified controls, {} field rules in {}).",
-                    ex.total_controls(),
-                    ex.total_fields(),
-                    exhaust::path().display()
-                );
-            } else {
-                println!("Exhaust: off. `waldo exhaust on` turns it back on.");
-            }
-            for (scope, ctrls) in &ex.controls {
-                let mut pairs: Vec<(&String, &u32)> = ctrls.iter().collect();
-                pairs.sort_by(|a, b| b.1.cmp(a.1).then_with(|| a.0.cmp(b.0)));
-                let summary: Vec<String> = pairs
-                    .into_iter()
-                    .take(8)
-                    .map(|(k, v)| format!("{k} ({v}x)"))
-                    .collect();
-                if !summary.is_empty() {
-                    println!("  [{scope}] -> {}", summary.join(", "));
-                }
-            }
-            ExitCode::SUCCESS
-        }
-        Some("--json" | "json") => {
-            let ex = exhaust::Exhaust::load();
-            println!("{}", serde_json::to_string_pretty(&ex).unwrap_or_default());
-            ExitCode::SUCCESS
-        }
-        Some("on" | "true" | "1" | "yes") => {
-            exhaust::set_enabled(true, "waldo exhaust on");
-            println!("Exhaust: ON. Waldo ranks verified controls first in `see` and remembers field physics across sessions.");
-            ExitCode::SUCCESS
-        }
-        Some("off" | "false" | "0" | "no") => {
-            exhaust::set_enabled(false, "waldo exhaust off");
-            println!("Exhaust: off. Waldo will not rank or record learned controls and field rules.");
-            ExitCode::SUCCESS
-        }
-        Some("toggle") => {
-            let next = !exhaust::enabled();
-            exhaust::set_enabled(next, "waldo exhaust toggle");
-            println!("Exhaust: {}.", if next { "ON" } else { "off" });
-            ExitCode::SUCCESS
-        }
-        Some("clear" | "reset") => {
-            if exhaust::clear() {
-                println!("Exhaust cleared. Removed {}.", exhaust::path().display());
-            } else {
-                println!("Exhaust was already empty.");
-            }
-            ExitCode::SUCCESS
-        }
-        Some("backfill") => {
-            let mut ex = exhaust::Exhaust::load();
-            let count = ex.backfill_from_audit();
-            println!(
-                "Backfilled {count} verified actions from audit.jsonl ({} controls, {} field rules now in {}).",
-                ex.total_controls(),
-                ex.total_fields(),
-                exhaust::path().display()
-            );
-            ExitCode::SUCCESS
-        }
+        None | Some("status") => {}
+        Some("on" | "true" | "1" | "yes") => drop(exhaust::set_enabled(true)),
+        Some("off" | "false" | "0" | "no") => drop(exhaust::set_enabled(false)),
         Some(_) => {
-            eprintln!("usage: waldo exhaust [status|on|off|clear|backfill|--json]");
-            ExitCode::from(2)
+            eprintln!("usage: waldo exhaust [on|off]");
+            return ExitCode::from(2);
         }
     }
+    if exhaust::enabled() {
+        println!("Exhaust: ON. In one session, Waldo puts controls that worked first. He forgets them when it ends.");
+    } else {
+        println!("Exhaust: off. Waldo does not learn which controls work.");
+    }
+    ExitCode::SUCCESS
 }
 
 /// The gate panel: the one that came with Waldo, or build it now from the
@@ -1025,14 +929,12 @@ pub fn run(args: &[String]) -> ExitCode {
             ExitCode::SUCCESS
         }
         Some("stop") => {
-            let reason = if args.len() > 1 { args[1..].join(" ") } else { "waldo stop".to_string() };
-            state::stop(&reason);
+            state::stop();
             println!("Stopped. A task running from Waldo ends now, and every tool refuses until `waldo play`.");
             ExitCode::SUCCESS
         }
         Some("pause") => {
-            let reason = if args.len() > 1 { args[1..].join(" ") } else { "waldo pause".to_string() };
-            if state::pause(&reason) {
+            if state::pause() {
                 println!("Paused. Waldo's tool calls wait until you press play or run `waldo play`.");
             } else {
                 println!("Waldo is stopped, which is more than paused. `waldo play` starts him again.");
@@ -1040,7 +942,7 @@ pub fn run(args: &[String]) -> ExitCode {
             ExitCode::SUCCESS
         }
         Some("resume") | Some("play") => {
-            if state::resume() {
+            if state::play() {
                 println!("Playing. Waldo carries on.");
             } else {
                 println!("Waldo was not paused or stopped.");
@@ -1074,10 +976,6 @@ pub fn run(args: &[String]) -> ExitCode {
             for w in screen::windows() {
                 println!("{}\t{}\t{}\t{}x{} at {},{}", w.id, w.app, w.title, w.frame.w, w.frame.h, w.frame.x, w.frame.y);
             }
-            ExitCode::SUCCESS
-        }
-        Some("log") => {
-            log(args.get(1).and_then(|n| n.parse().ok()).unwrap_or(20));
             ExitCode::SUCCESS
         }
         _ => {

@@ -1,5 +1,5 @@
 //! Extension points for embedding `waldo-core` inside a richer host (such as
-//! an on-screen overlay, pause and play controller, or trace recorder).
+//! an on-screen overlay, or a pause and play controller).
 //!
 //! By default [`crate::exec::Executor::new`] uses [`NoopHooks`], which does
 //! nothing and carries zero runtime overhead.
@@ -9,7 +9,7 @@ use crate::geom::Rect;
 use serde_json::Value;
 use std::path::PathBuf;
 
-/// What kind of OS action is about to happen, for visual overlays or loggers.
+/// What kind of OS action is about to happen, for visual overlays.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ActionKind {
     Press,
@@ -92,16 +92,10 @@ pub struct CaptureReq {
 }
 
 /// Lifecycle events around a human hard-stop gate dialog.
-#[derive(Clone, Debug)]
-pub enum GateEvent<'a> {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GateEvent {
     Opening,
     Closing,
-    Answered {
-        gate: &'a str,
-        summary: &'a str,
-        place: Option<&'a str>,
-        answer: &'a str,
-    },
 }
 
 /// Optional host hooks plugged into [`crate::exec::Executor::with_hooks`].
@@ -129,8 +123,8 @@ pub trait Hooks: Send {
         None
     }
 
-    /// Called around human gate prompts and when a gate answer is recorded.
-    fn on_gate(&mut self, _event: GateEvent<'_>) {}
+    /// Called around human gate prompts.
+    fn on_gate(&mut self, _event: GateEvent) {}
 
     /// Optional custom screen capture (for example ScreenCaptureKit excluding an overlay).
     /// Return `Some(Ok(()))` when `req.path` was written, `Some(Err(e))` on error,
@@ -154,8 +148,6 @@ pub trait Hooks: Send {
         _tool: &str,
         _args: &Value,
         _out: &mut Output,
-        _elapsed_ms: u64,
-        _hide_text: bool,
         _aimed: bool,
     ) {
     }

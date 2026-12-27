@@ -53,6 +53,7 @@ let agentTag: Int64 = 0x05C7_1A6E
 let escKey: Int64 = 53
 
 var home = ""
+var session = ""
 var idleSeconds = 15.0
 var lockWanted = true
 var privateOverlay = false
@@ -68,6 +69,7 @@ while !args.isEmpty {
     let flag = args.removeFirst()
     switch flag {
     case "--home": home = args.isEmpty ? home : args.removeFirst()
+    case "--session": session = args.isEmpty ? session : args.removeFirst()
     case "--idle": idleSeconds = args.isEmpty ? idleSeconds : (Double(args.removeFirst()) ?? idleSeconds)
     case "--no-lock": lockWanted = false
     case "--private": privateOverlay = true
@@ -264,8 +266,8 @@ func bypassFile() -> String { home + "/BYPASS" }
 func agentFile() -> String { home + "/agent" }
 func cornerOnFile() -> String { home + "/CORNER_ON" }
 func edgeOnFile() -> String { home + "/EDGE_ON" }
-func steerFile() -> String { home + "/STEER" }
-func steerLogFile() -> String { home + "/steers.jsonl" }
+/// Where a note waits for the AI. It is named for the session, and goes with it.
+func steerFile() -> String { home + "/run/steer-" + session }
 
 /// The stop zones, as Waldo.app's settings left them. Each is off until it is
 /// switched on.
@@ -289,11 +291,10 @@ func appendLine(_ line: String, to path: String) {
 func writeSteer(_ text: String) -> Bool {
     let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !home.isEmpty, !t.isEmpty else { return false }
-    let entry: [String: Any] = ["text": t, "at": Int(Date().timeIntervalSince1970), "by": "overlay"]
+    let entry: [String: Any] = ["text": t]
     guard let data = try? JSONSerialization.data(withJSONObject: entry),
           let json = String(data: data, encoding: .utf8) else { return false }
     appendLine(json, to: steerFile())
-    appendLine(json, to: steerLogFile())
     return true
 }
 func providersFile() -> String { home + "/providers.json" }
@@ -328,6 +329,11 @@ func savePick(agent: String?, model: String?, thinking: String?) {
     }
 }
 
+/// Turns a switch on: an empty file.
+func throwSwitch(_ path: String) {
+    FileManager.default.createFile(atPath: path, contents: nil, attributes: [.posixPermissions: 0o600])
+}
+
 func stopInForce() -> Bool {
     !home.isEmpty && FileManager.default.fileExists(atPath: stopFile())
 }
@@ -341,7 +347,7 @@ func bypassInForce() -> Bool {
     return !home.isEmpty && FileManager.default.fileExists(atPath: bypassFile())
 }
 
-func toggleBypass(_ reason: String) {
+func toggleBypass() {
     let nowOn = !bypassInForce()
     forceBypass = nil
     guard !home.isEmpty else {
@@ -349,9 +355,7 @@ func toggleBypass(_ reason: String) {
         return
     }
     if nowOn {
-        let f = ISO8601DateFormatter()
-        f.formatOptions = [.withInternetDateTime]
-        try? "\(f.string(from: Date())) \(reason)\n".write(toFile: bypassFile(), atomically: true, encoding: .utf8)
+        throwSwitch(bypassFile())
     } else {
         try? FileManager.default.removeItem(atPath: bypassFile())
     }
@@ -359,11 +363,9 @@ func toggleBypass(_ reason: String) {
 
 /// Pauses the way `waldo pause` does: a time, then the reason. A stop in
 /// force stays a stop.
-func writePause(_ reason: String) {
+func writePause() {
     guard !home.isEmpty, !stopInForce() else { return }
-    let f = ISO8601DateFormatter()
-    f.formatOptions = [.withInternetDateTime]
-    try? "\(f.string(from: Date())) \(reason)\n".write(toFile: pauseFile(), atomically: true, encoding: .utf8)
+    throwSwitch(pauseFile())
 }
 
 /// Play: clears the pause and the stop switch both, as `waldo play` does.
@@ -374,11 +376,9 @@ func play() {
 
 /// Writes the stop switch the way Waldo does: a time, then the reason. A
 /// stop ends the task, so it ends any pause too, once the stop is in place.
-func writeStop(_ reason: String) {
+func writeStop() {
     guard !home.isEmpty else { return }
-    let f = ISO8601DateFormatter()
-    f.formatOptions = [.withInternetDateTime]
-    try? "\(f.string(from: Date())) \(reason)\n".write(toFile: stopFile(), atomically: true, encoding: .utf8)
+    throwSwitch(stopFile())
     try? FileManager.default.removeItem(atPath: pauseFile())
 }
 
@@ -409,14 +409,14 @@ let tapCallback: CGEventTapCallBack = { _, type, event, _ in
         // The switches are written before the lock is let go, so the main
         // thread can never put the hold back between the two.
         switch v {
-        case .pause: writePause("the user pressed esc")
+        case .pause: writePause()
         case .toggle:
-            if pauseInForce() || stopInForce() { play() } else { writePause("the user pressed pause") }
-        case .corner: writeStop("the pointer is in the top-left corner")
-        case .rightEdge: writeStop("the pointer is at the right edge")
-        case .stop: writeStop("the user pressed stop")
-        case .bypass: toggleBypass("the user pressed bypass")
-        case .steer: if !pauseInForce() { writePause("the user is steering") }
+            if pauseInForce() || stopInForce() { play() } else { writePause() }
+        case .corner: writeStop()
+        case .rightEdge: writeStop()
+        case .stop: writeStop()
+        case .bypass: toggleBypass()
+        case .steer: if !pauseInForce() { writePause() }
         case .hold: k.held += 1
         case .pass: break
         }
@@ -521,12 +521,12 @@ func capture(display id: CGDirectDisplayID, rect: CGRect?, width: Int, height: I
     }
 }
 
-/// Where a screenshot may go: a file in the state folder's `tmp`, by the name
+/// Where a screenshot may go: a file in the state folder's `run`, by the name
 /// Waldo gives his own. Whoever asks for one cannot have it written elsewhere.
 func shotPath(_ path: String, home: String) -> String? {
     let name = (path as NSString).lastPathComponent
     let ours = name.range(of: "^shot-[0-9]+-[0-9]+-(raw|out)\\.jpg$", options: .regularExpression) != nil
-    let place = ((home as NSString).appendingPathComponent("tmp") as NSString).appendingPathComponent(name)
+    let place = ((home as NSString).appendingPathComponent("run") as NSString).appendingPathComponent(name)
     return !home.isEmpty && ours && path == place ? place : nil
 }
 
@@ -800,6 +800,7 @@ final class Overlay: NSObject, WKScriptMessageHandler {
             window.isReleasedWhenClosed = false
             window.title = "Waldo overlay"
             let config = WKWebViewConfiguration()
+            config.websiteDataStore = .nonPersistent()
             config.userContentController.add(self, name: "waldo")
             let web = WKWebView(frame: NSRect(origin: .zero, size: f.size), configuration: config)
             web.setValue(false, forKey: "drawsBackground")
@@ -994,10 +995,10 @@ final class Overlay: NSObject, WKScriptMessageHandler {
             if on && !lockAvailable && !stopped {
                 let (hitRight, cornerOn) = withKeeper { ($0.edgeOn && $0.inRightEdge(pt), $0.cornerOn) }
                 if cornerOn && Keeper.inCorner(pt) {
-                    writeStop("the pointer is in the top-left corner")
+                    writeStop()
                     panicHit(at: pt, by: "corner")
                 } else if hitRight {
-                    writeStop("the pointer is at the right edge")
+                    writeStop()
                     panicHit(at: pt, by: "right-edge")
                 } else {
                     cursorMoved(pt)
@@ -1468,7 +1469,7 @@ final class Overlay: NSObject, WKScriptMessageHandler {
                 $0.steerRects = $0.armed ? steers : []
             }
         case "bypass":
-            toggleBypass("the user toggled bypass in the bar")
+            toggleBypass()
             sync(by: "the person", always: true)
         case "steer":
             closeSteer((body["text"] as? String) ?? "")
@@ -1705,8 +1706,8 @@ func runSelftest() -> Bool {
     panel.letGoOfKeys()
     rule("it lets go once that closes", !panel.canBecomeKey && !panel.isVisible)
 
-    rule("a screenshot goes where Waldo keeps his own", shotPath("/w/tmp/shot-12-0-out.jpg", home: "/w") == "/w/tmp/shot-12-0-out.jpg")
-    for path in ["/etc/shot-12-0-out.jpg", "/w/tmp/../policy.json", "/w/tmp/x/shot-12-0-out.jpg", "/w/tmp/policy.json", "/w/policy.json", "shot-12-0-out.jpg", ""] {
+    rule("a screenshot goes where Waldo keeps his own", shotPath("/w/run/shot-12-0-out.jpg", home: "/w") == "/w/run/shot-12-0-out.jpg")
+    for path in ["/etc/shot-12-0-out.jpg", "/w/run/../policy.json", "/w/run/x/shot-12-0-out.jpg", "/w/run/policy.json", "/w/policy.json", "shot-12-0-out.jpg", ""] {
         rule("and nowhere else: \(path)", shotPath(path, home: "/w") == nil)
     }
     var ends: [Int32] = [0, 0]

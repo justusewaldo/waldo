@@ -22,7 +22,7 @@
 //!     a tool call never ends in plain words.
 
 use crate::keys::Thinking;
-use crate::{spend, state, trace};
+use crate::state;
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::process::{Command, Stdio};
@@ -77,9 +77,26 @@ pub fn price(model: &str) -> Price {
     }
 }
 
+/// The tokens of one call, as Google reports them. They are counted to know what
+/// a job has cost so far, and forgotten with it.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Usage {
+    pub input: u64,
+    pub cache_read: u64,
+    pub output: u64,
+    pub reasoning: u64,
+}
+
+impl Usage {
+    fn read(u: &Value) -> Usage {
+        let n = |k: &str| u[k].as_u64().unwrap_or(0);
+        Usage { input: n("promptTokenCount"), cache_read: n("cachedContentTokenCount"), output: n("candidatesTokenCount"), reasoning: n("thoughtsTokenCount") }
+    }
+}
+
 /// What one call cost, in US dollars. Google counts cached tokens inside the
 /// input, and thinking apart from the output but at the output's price.
-pub fn cost_usd(model: &str, u: &trace::Usage) -> f64 {
+pub fn cost_usd(model: &str, u: &Usage) -> f64 {
     let p = price(model);
     let fresh = u.input.saturating_sub(u.cache_read) as f64;
     (fresh * p.input + u.cache_read as f64 * p.cached + (u.output + u.reasoning) as f64 * p.output) / 1_000_000.0
@@ -109,8 +126,6 @@ pub struct Ask<'a> {
     pub contents: &'a [Value],
     /// The tool the model must call. None lets it choose, or just talk.
     pub must_call: Option<&'a str>,
-    /// Which turn of the run this is, for the trace.
-    pub turn: usize,
 }
 
 /// One tool call the model made.
@@ -128,7 +143,7 @@ pub struct Reply {
     pub content: Value,
     pub texts: Vec<String>,
     pub calls: Vec<Call>,
-    pub usage: trace::Usage,
+    pub usage: Usage,
     pub usd: f64,
 }
 
@@ -236,30 +251,14 @@ fn body(ask: &Ask) -> Value {
 /// again, a few times, further apart each time. A stop ends it at once.
 pub fn send(ask: &Ask) -> Result<Reply, Fault> {
     let body = body(ask);
-    trace::event(
-        "llm.request",
-        json!({ "provider": "gemini", "turn": ask.turn, "params": { "model": ask.model, "generationConfig": body["generationConfig"], "toolConfig": body["toolConfig"] } }),
-    );
     let mut tries = 0;
     loop {
-        let t0 = Instant::now();
         match post(ask, &body) {
-            Ok((mut reply, raw)) => {
+            Ok(mut reply) => {
                 reply.usd = cost_usd(ask.model, &reply.usage);
-                reply.usage.cost_usd = Some(reply.usd);
-                trace::add_usage(&reply.usage);
-                spend::add(reply.usd);
-                trace::event(
-                    "llm.response",
-                    json!({ "provider": "gemini", "turn": ask.turn, "took_ms": t0.elapsed().as_millis() as u64, "usage": reply.usage.to_json(), "body": raw }),
-                );
                 return Ok(reply);
             }
             Err(fault) => {
-                trace::event(
-                    "llm.error",
-                    json!({ "provider": "gemini", "turn": ask.turn, "try": tries + 1, "took_ms": t0.elapsed().as_millis() as u64, "why": format!("{:?}", fault.why), "error": fault.message }),
-                );
                 let again = matches!(fault.why, Why::Busy | Why::Passing) && tries < WAITS.len();
                 if !again {
                     return Err(fault);
@@ -289,7 +288,7 @@ fn rest(wait: Duration) -> bool {
 /// One request over the system's curl. The key and the body go in on stdin,
 /// so neither is ever in a process's arguments.
 #[allow(clippy::disallowed_methods)] // calls system curl with its config over stdin
-fn post(ask: &Ask, body: &Value) -> Result<(Reply, Value), Fault> {
+fn post(ask: &Ask, body: &Value) -> Result<Reply, Fault> {
     let url = format!("{BASE}/{}:streamGenerateContent?alt=sse", ask.model);
     let config = crate::direct::build_curl_config(&url, &[("x-goog-api-key", ask.key.to_string())], body);
     let mut cmd = Command::new(crate::direct::curl_bin());
@@ -354,7 +353,7 @@ fn post(ask: &Ask, body: &Value) -> Result<(Reply, Value), Fault> {
 }
 
 /// Reads a reply: `data:` lines when it went well, plain JSON when it did not.
-fn read(status: u16, wait: Option<Duration>, text: &str) -> Result<(Reply, Value), Fault> {
+fn read(status: u16, wait: Option<Duration>, text: &str) -> Result<Reply, Fault> {
     let chunks: Vec<Value> = if text.lines().any(|l| l.starts_with("data:")) {
         text.lines().filter_map(|l| l.strip_prefix("data:")).filter_map(|l| serde_json::from_str(l).ok()).collect()
     } else {
@@ -372,8 +371,7 @@ fn read(status: u16, wait: Option<Duration>, text: &str) -> Result<(Reply, Value
     }
     let (content, finish, usage) = fold(&chunks);
     let parts = content["parts"].as_array().cloned().unwrap_or_default();
-    let mut reply = Reply { usage: trace::Usage::from_value(&usage).unwrap_or_default(), ..Reply::default() };
-    reply.usage.calls = 1;
+    let mut reply = Reply { usage: Usage::read(&usage), ..Reply::default() };
     for p in &parts {
         if let Some(f) = p.get("functionCall") {
             reply.calls.push(Call {
@@ -399,9 +397,8 @@ fn read(status: u16, wait: Option<Duration>, text: &str) -> Result<(Reply, Value
     if finish.is_empty() {
         return Err(Fault::new(Why::Passing, "the reply was cut off"));
     }
-    let raw = json!({ "content": content, "finishReason": finish, "usageMetadata": usage });
     reply.content = content;
-    Ok((reply, raw))
+    Ok(reply)
 }
 
 /// Puts a stream's pieces back into one message. The parts keep their order
@@ -462,7 +459,7 @@ mod tests {
             "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"Notes.\"}],\"role\":\"model\"}}]}\n\n",
             "data: {\"candidates\":[{\"content\":{\"parts\":[{\"functionCall\":{\"name\":\"app\",\"args\":{\"action\":\"open\"},\"id\":\"call_7\"},\"thoughtSignature\":\"Eo==\"}],\"role\":\"model\"},\"finishReason\":\"STOP\"}],\"usageMetadata\":{\"promptTokenCount\":100,\"cachedContentTokenCount\":40,\"candidatesTokenCount\":10,\"thoughtsTokenCount\":5}}\n\n",
         );
-        let (r, _) = read(200, None, text).unwrap();
+        let r = read(200, None, text).unwrap();
         assert_eq!(r.texts, ["Opening Notes."]);
         assert_eq!(r.calls, [Call { id: Some("call_7".into()), name: "app".into(), args: json!({ "action": "open" }) }]);
         assert_eq!(r.content["parts"][1]["thoughtSignature"], "Eo==", "the signature goes back where it came from");
@@ -501,7 +498,7 @@ mod tests {
 
     #[test]
     fn a_call_costs_what_google_charges() {
-        let u = trace::Usage { input: 1_000_000, cache_read: 900_000, output: 10_000, reasoning: 10_000, ..Default::default() };
+        let u = Usage { input: 1_000_000, cache_read: 900_000, output: 10_000, reasoning: 10_000 };
         let usd = cost_usd(MODEL, &u);
         assert!((usd - (0.1 * 3.0 + 0.9 * 0.15 + 0.02 * 15.0)).abs() < 1e-9, "{usd}");
         assert!(cost_usd("gemini-helium", &u) < usd);
@@ -514,7 +511,7 @@ mod tests {
         assert_eq!(tools.len(), 10);
         assert!(tools.iter().all(|t| t["parametersJsonSchema"]["type"] == "object" && t.get("parameters").is_none()));
         let contents = [user("hi")];
-        let ask = Ask { key: "k", model: MODEL, thinking: Thinking::Off, system: "s", tools: &tools, contents: &contents, must_call: Some("finish"), turn: 1 };
+        let ask = Ask { key: "k", model: MODEL, thinking: Thinking::Off, system: "s", tools: &tools, contents: &contents, must_call: Some("finish") };
         let b = body(&ask);
         assert_eq!(b["generationConfig"]["thinkingConfig"], json!({ "thinkingLevel": "low" }), "off is low, and no budget is sent");
         assert_eq!(b["toolConfig"]["functionCallingConfig"]["allowedFunctionNames"][0], "finish");

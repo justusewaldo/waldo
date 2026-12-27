@@ -24,10 +24,10 @@ use waldo_runtime::exec::Executor;
 use waldo_runtime::harness::{self, Agent, Backend, Ev, Reader, Server, Target, Task, Thinking};
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 use waldo_runtime::overlay::{self, Asking};
-use waldo_runtime::history::{self, Entry, Step};
+use waldo_runtime::history::{self, Conversation, Turn as Asked};
 use waldo_runtime::session::{self, Session};
 use waldo_runtime::direct::{self, Heard};
-use waldo_runtime::{state, store, trace};
+use waldo_runtime::state;
 
 #[cfg(not(any(target_os = "macos", target_os = "linux")))]
 #[allow(dead_code)]
@@ -68,6 +68,9 @@ mod overlay {
         }
         pub fn begin(&mut self, _task: &str, _agent: &str, _plan: &str) {}
         pub fn step(&mut self, _kind: &str, _text: &str) {}
+        pub fn take_carry(&mut self) -> Option<waldo_runtime::history::Conversation> {
+            None
+        }
         pub fn card(&mut self, _card: &serde_json::Value, _wait: std::time::Duration) -> Option<serde_json::Value> {
             None
         }
@@ -91,6 +94,8 @@ struct Opts {
     keep_box: bool,
     /// Open the box with the history and workflows showing.
     library: bool,
+    /// Go on with this conversation from the history.
+    carry_on: Option<String>,
 }
 
 fn target_named(word: &str) -> Result<String, String> {
@@ -140,6 +145,7 @@ fn parse(args: &[String], env: impl Fn(&str) -> Option<String>) -> Result<Opts, 
     };
     let mut keep_box = false;
     let mut library = false;
+    let mut carry_on = None;
     let mut words = Vec::new();
     let mut i = 0;
     while i < args.len() {
@@ -182,6 +188,10 @@ fn parse(args: &[String], env: impl Fn(&str) -> Option<String>) -> Result<Opts, 
                 library = true;
                 i += 1;
             }
+            "--carry-on" => {
+                carry_on = Some(args.get(i + 1).cloned().ok_or("--carry-on needs a conversation from `waldo history`")?);
+                i += 2;
+            }
             word => {
                 words.push(word.to_string());
                 i += 1;
@@ -189,7 +199,7 @@ fn parse(args: &[String], env: impl Fn(&str) -> Option<String>) -> Result<Opts, 
         }
     }
     let task = Some(words.join(" ")).filter(|t| !t.trim().is_empty());
-    Ok(Opts { with, model, thinking, bypass, exhaust, task, keep_box, library })
+    Ok(Opts { with, model, thinking, bypass, exhaust, task, keep_box, library, carry_on })
 }
 
 /// How one run ended.
@@ -200,8 +210,6 @@ struct Outcome {
     note: String,
     answer: String,
     session: Option<String>,
-    /// Every step, as the trail showed it, for the history.
-    steps: Vec<Step>,
     /// The audit of an agreed job.
     report: Option<Value>,
     /// A steering note ended the run, to go on as the next user turn.
@@ -209,13 +217,7 @@ struct Outcome {
 }
 
 fn outcome() -> Outcome {
-    Outcome { ok: false, stopped: false, note: String::new(), answer: String::new(), session: None, steps: Vec::new(), report: None, steered: false }
-}
-
-fn keep_step(out: &mut Outcome, kind: &str, text: &str) {
-    if out.steps.len() < 400 {
-        out.steps.push(Step { kind: kind.into(), text: harness::cut(text, 400) });
-    }
+    Outcome { ok: false, stopped: false, note: String::new(), answer: String::new(), session: None, report: None, steered: false }
 }
 
 /// A run that ends while Waldo has been paused past the limit ended because
@@ -241,12 +243,11 @@ fn tell(say: &Path, text: &str) {
 }
 
 /// Prints one event, puts the agent's words and steps by Waldo, and keeps
-/// what the run's end needs.
-fn told(ev: Ev, out: &mut Outcome, say: &Path, live: &mut Option<overlay::Live>) {
+/// what the run's end and the conversation need.
+fn told(ev: Ev, out: &mut Outcome, asked: &mut Asked, say: &Path, live: &mut Option<overlay::Live>) {
     match ev {
         Ev::Session(id) => out.session = Some(id),
         Ev::Say(text) => {
-            keep_step(out, "say", &text);
             println!("{text}");
             tell(say, &text);
             if let Some(l) = live.as_mut() {
@@ -254,14 +255,14 @@ fn told(ev: Ev, out: &mut Outcome, say: &Path, live: &mut Option<overlay::Live>)
             }
         }
         Ev::Tool(line) => {
-            keep_step(out, "tool", &line);
-            println!("  · {line}");
+            asked.step(&line.did, &line.shown);
+            println!("  · {}", line.shown);
             if let Some(l) = live.as_mut() {
-                l.step("tool", &line);
+                l.step("tool", &line.shown);
             }
         }
         Ev::ToolError(text) => {
-            keep_step(out, "error", &text);
+            asked.trail.push(format!("that failed: {text}"));
             println!("  ! {text}");
             if let Some(l) = live.as_mut() {
                 l.step("error", &text);
@@ -284,6 +285,7 @@ fn told(ev: Ev, out: &mut Outcome, say: &Path, live: &mut Option<overlay::Live>)
 /// terminal when it is not. A loop runs on its own, so it asks no one.
 struct Person<'a> {
     out: &'a mut Outcome,
+    asked: &'a mut Asked,
     say: &'a Path,
     live: &'a mut Option<overlay::Live>,
     alone: bool,
@@ -291,20 +293,17 @@ struct Person<'a> {
 
 impl direct::Host for Person<'_> {
     fn event(&mut self, ev: Ev) {
-        told(ev, self.out, self.say, self.live);
+        told(ev, self.out, self.asked, self.say, self.live);
     }
 
     fn card(&mut self, card: &Value, wait: Duration) -> Heard {
         if self.alone {
             return Heard::Nobody;
         }
-        let heard = match self.live.as_mut() {
+        match self.live.as_mut() {
             Some(l) => l.card(card, wait).map_or(Heard::Silence, Heard::Said),
             None => card_here(card),
-        };
-        state::audit(json!({ "event": "card", "kind": card["kind"], "answered": matches!(heard, Heard::Said(_)) }));
-        trace::event("human.card", json!({ "card": card, "answer": if let Heard::Said(v) = &heard { v.clone() } else { Value::Null } }));
-        heard
+        }
     }
 }
 
@@ -391,6 +390,7 @@ fn server_env(say: &Path, sock: Option<&Path>, bypass: Option<bool>, exhaust: Op
                         | "WALDO_OWNER"
                         | "WALDO_OVERLAY_SOCK"
                         | "WALDO_STEER"
+                        | "WALDO_MARK"
                 )
         })
         .collect();
@@ -405,6 +405,7 @@ fn server_env(say: &Path, sock: Option<&Path>, bypass: Option<bool>, exhaust: Op
         env.push(("WALDO_OVERLAY_SOCK".into(), s.display().to_string()));
     }
     env.push(("WALDO_OWNER".into(), session::me().to_string()));
+    env.push(("WALDO_MARK".into(), state::steer_token()));
     if steer_owner {
         env.push(("WALDO_STEER".into(), "owner".into()));
     }
@@ -437,24 +438,9 @@ fn put(slot: &Mutex<Option<i32>>, value: Option<i32>) {
 /// flight at once: the agent, Waldo's server under it, and Waldo on screen.
 /// ctrl-C, a closed terminal, Waldo.app quitting, or Waldo.app gone ends
 /// all of that, then the box, then the session itself.
-fn watch(shared: Arc<Shared>, say: PathBuf, sock: PathBuf) {
-    std::thread::spawn(move || {
-        // What the person does while a run is traced: pause, play, and stop.
-        let mut was_paused = state::paused();
-        let mut was_stopped = state::stopped();
-        loop {
+fn watch(shared: Arc<Shared>) {
+    std::thread::spawn(move || loop {
         std::thread::sleep(Duration::from_millis(100));
-        let (paused, stopped) = (state::paused(), state::stopped());
-        if paused != was_paused {
-            let reason = if paused { state::pause_reason() } else { String::new() };
-            trace::event("human", json!({ "action": if paused { "pause" } else { "play" }, "reason": reason }));
-            was_paused = paused;
-        }
-        if stopped != was_stopped {
-            let reason = if stopped { state::stop_reason() } else { String::new() };
-            trace::event("human", json!({ "action": if stopped { "stop" } else { "play" }, "reason": reason }));
-            was_stopped = stopped;
-        }
         let group = get(&shared.group);
         if session::asked_to_end() || session::orphaned() {
             if let Some(g) = group {
@@ -463,9 +449,8 @@ fn watch(shared: Arc<Shared>, say: PathBuf, sock: PathBuf) {
             if let Some(b) = get(&shared.box_pid) {
                 session::end_process(b, Duration::from_millis(300));
             }
-            let _ = std::fs::remove_file(&say);
-            let _ = std::fs::remove_file(&sock);
-            let _ = std::fs::remove_file(session::task_path());
+            connector::clear_run_folders();
+            session::leave();
             std::process::exit(130);
         }
         if let Some(g) = group {
@@ -474,13 +459,31 @@ fn watch(shared: Arc<Shared>, say: PathBuf, sock: PathBuf) {
             } else if state::steer_waiting() && !state::stopped() && !shared.steered.swap(true, Ordering::SeqCst) {
                 // The person steered. The agent's run ends here and its thread
                 // goes on with their note as the next thing they said.
-                state::audit(json!({ "event": "steer", "action": "interrupt run" }));
-                trace::event("human", json!({ "action": "steer", "reason": "the run ends here and goes on with the note" }));
                 session::end_group(g, Duration::from_millis(1500));
             }
         }
-        }
     });
+}
+
+/// The one session. A server that has just started holds the lock for a moment
+/// to clear up, so this asks more than once.
+fn take_session() -> Option<Session> {
+    (0..10).find_map(|n| {
+        if n > 0 {
+            std::thread::sleep(Duration::from_millis(30));
+        }
+        Session::take()
+    })
+}
+
+/// The files of a session go when it does, however it returns.
+struct Leaving;
+
+impl Drop for Leaving {
+    fn drop(&mut self) {
+        connector::clear_run_folders();
+        session::leave();
+    }
 }
 
 /// Where the run is: the agent, its command, Waldo as its server, and the
@@ -496,29 +499,24 @@ struct Run<'a> {
 
 /// One run of the agent, start to finish, told as it goes. The agent runs in
 /// a process group of its own, so a stop ends it and all it started at once.
+/// `shown` is what the person asked. The task may have the earlier words too.
+#[allow(clippy::too_many_arguments)]
 fn once(
     run: &Run,
     task: &Task,
+    shown: &str,
+    asked: &mut Asked,
     thinking: Thinking,
     shared: &Shared,
     session: &Session,
     live: &mut Option<overlay::Live>,
 ) -> Outcome {
-    println!("\n> {}", task.text);
+    println!("\n> {shown}");
     let plan = run.target.active_plan();
     if let Some(l) = live.as_mut() {
-        l.begin(task.text, run.connector.name, &plan);
+        l.begin(shown, run.connector.name, &plan);
     }
     let mut cmd = run.connector.run(run.bin, &Turn { task, thinking: Some(thinking), server: &run.server, dir: run.dir });
-    // The whole command, prompts included, so the run can be replayed.
-    trace::event(
-        "cli.command",
-        json!({
-            "program": cmd.get_program().to_string_lossy(),
-            "args": cmd.get_args().map(|a| a.to_string_lossy().to_string()).collect::<Vec<_>>(),
-            "dir": run.dir.display().to_string(),
-        }),
-    );
     cmd.process_group(0);
     cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     shared.stopped.store(false, Ordering::SeqCst);
@@ -545,28 +543,19 @@ fn once(
     if let Some(stdout) = child.stdout.take() {
         for line in BufReader::new(stdout).lines() {
             let Ok(line) = line else { break };
-            // Every line the agent prints, whole: its messages, its thinking,
-            // its tool calls and their results, and its usage.
-            trace::cli_line(&line);
             for ev in reader.line(&line) {
-                told(ev, &mut out, run.say, live);
+                told(ev, &mut out, asked, run.say, live);
             }
         }
     }
     for ev in reader.end() {
-        told(ev, &mut out, run.say, live);
+        told(ev, &mut out, asked, run.say, live);
     }
     let status = child.wait();
     put(&shared.group, None);
     // Anything the run left in its group goes with it.
     session::end_group(group, Duration::from_millis(500));
     let stderr = errors.and_then(|t| t.join().ok()).unwrap_or_default();
-    if !stderr.trim().is_empty() {
-        trace::event("cli.stderr", json!({ "text": stderr }));
-    }
-    if let Ok(s) = &status {
-        trace::event("cli.exit", json!({ "code": s.code(), "success": s.success() }));
-    }
     if shared.stopped.load(Ordering::SeqCst) {
         out.stopped = true;
         out.ok = false;
@@ -610,7 +599,8 @@ fn once_direct(
     shared: &Shared,
     session: &Session,
     live: &mut Option<overlay::Live>,
-    history: &mut Vec<(String, String)>,
+    past: &[(String, String)],
+    asked: &mut Asked,
     alone: bool,
 ) -> Outcome {
     println!("\n> {task_text}");
@@ -621,7 +611,7 @@ fn once_direct(
     shared.stopped.store(false, Ordering::SeqCst);
     let mut out = outcome();
     session.tell("running", agent.id(), None, live.as_ref().map(|l| l.pid() as i32));
-    direct::run(agent, api_key, model, thinking, task_text, history, &mut Person { out: &mut out, say, live, alone });
+    direct::run(agent, api_key, model, thinking, task_text, past, &mut Person { out: &mut out, asked, say, live, alone });
     if shared.stopped.load(Ordering::SeqCst) || state::stopped() {
         out.stopped = true;
         out.ok = false;
@@ -638,6 +628,8 @@ fn once_acp(
     target: &Target,
     spec: &AcpSpec,
     task_text: &str,
+    shown: &str,
+    asked: &mut Asked,
     resume: Option<&str>,
     model: Option<&str>,
     thinking: Thinking,
@@ -647,10 +639,10 @@ fn once_acp(
     session: &Session,
     live: &mut Option<overlay::Live>,
 ) -> Outcome {
-    println!("\n> {task_text}");
+    println!("\n> {shown}");
     let plan = target.active_plan();
     if let Some(l) = live.as_mut() {
-        l.begin(task_text, target.active_name(), &plan);
+        l.begin(shown, target.active_name(), &plan);
     }
     shared.stopped.store(false, Ordering::SeqCst);
     shared.steered.store(false, Ordering::SeqCst);
@@ -674,7 +666,7 @@ fn once_acp(
             put(&shared.group, Some(pgid));
             session.tell("running", target.id(), Some(pgid), live_pid);
         },
-        |ev| told(ev, &mut out, say, live),
+        |ev| told(ev, &mut out, asked, say, live),
     );
     put(&shared.group, None);
     if let Some(g) = spawned_group {
@@ -712,11 +704,12 @@ fn ask_here() -> Option<String> {
 }
 
 fn overlay_sock_path() -> PathBuf {
-    let candidate = state::tmp_dir().join(format!("ov-{}.sock", std::process::id()));
+    let candidate = state::run_dir().join(format!("ov-{}.sock", std::process::id()));
     if candidate.as_os_str().len() < 96 {
         candidate
     } else {
-        PathBuf::from(format!("/tmp/waldo-ov-{}.sock", std::process::id()))
+        // Too long for a socket. The overlay removes it when it ends.
+        std::env::temp_dir().join(format!("waldo-ov-{}.sock", std::process::id()))
     }
 }
 
@@ -741,7 +734,7 @@ pub fn run(args: &[String]) -> ExitCode {
     let asking = opts.task.is_none() || opts.keep_box || opts.library;
     // One session at a time. The kernel holds the lock, so two cannot both
     // start, and a session that dies lets go of it at once.
-    let Some(session) = Session::take() else {
+    let Some(session) = take_session() else {
         if let Some(b) = session::current().and_then(|v| v["box"].as_i64()) {
             session::bring_forward(b as i32);
         }
@@ -751,8 +744,17 @@ pub fn run(args: &[String]) -> ExitCode {
         eprintln!("Waldo is already working on a task. Wait for it to finish, or stop it with `waldo stop`.");
         return ExitCode::from(1);
     };
+    history::tidy();
+    let mut talk = match opts.carry_on.as_deref().map(|id| history::find(id).ok_or(id)) {
+        Some(Err(id)) => {
+            eprintln!("No conversation goes by {id}. `waldo history` lists them.");
+            return ExitCode::from(1);
+        }
+        Some(Ok(c)) => Some(c),
+        None => None,
+    };
     if !asking && state::stopped() {
-        eprintln!("Waldo is stopped: {}. Run `waldo play`, then ask again.", state::stop_reason());
+        eprintln!("Waldo is stopped. Run `waldo play`, then ask again.");
         return ExitCode::from(1);
     }
     if !asking && state::paused() {
@@ -761,6 +763,7 @@ pub fn run(args: &[String]) -> ExitCode {
     }
     session::lead_group();
     session::catch_ends();
+    let _leaving = Leaving;
     let waldo = match std::env::current_exe() {
         Ok(p) => p.canonicalize().unwrap_or(p),
         Err(e) => {
@@ -768,7 +771,7 @@ pub fn run(args: &[String]) -> ExitCode {
             return ExitCode::from(1);
         }
     };
-    let say = state::tmp_dir().join(format!("say-{}.json", std::process::id()));
+    let say = state::run_dir().join(format!("say-{}.json", std::process::id()));
     let sock = overlay_sock_path();
     if let Some(b) = opts.bypass {
         std::env::set_var("WALDO_BYPASS", if b { "1" } else { "0" });
@@ -798,7 +801,7 @@ pub fn run(args: &[String]) -> ExitCode {
     if let Some(l) = live.as_ref() {
         put(&shared.box_pid, Some(l.pid() as i32));
     }
-    watch(shared.clone(), say.clone(), sock.clone());
+    watch(shared.clone());
 
     // The box names the AI the next task goes to, and follows the person's
     // pick while it is open, unless this session was told which AI to use.
@@ -850,16 +853,13 @@ pub fn run(args: &[String]) -> ExitCode {
     };
     // The AI this thread runs on, its command, and its folder.
     let mut thread: Option<(String, PathBuf, PathBuf)> = None;
-    let mut last_acp_target: Option<String> = None;
+    // The AI the conversation so far was with. A new AI starts a new one, unless
+    // the person picked the conversation to carry on.
+    let mut with: Option<String> = None;
+    // Its own session, for an AI that keeps one. In memory only.
     let mut resume: Option<String> = None;
-    let mut direct_history: Vec<(String, String)> = Vec::new();
-    let mut last_direct_agent: Option<Agent> = None;
-    // The run before this one in the session, and what started this one, for the trace.
-    let mut prev_trace: Option<String> = None;
-    let mut trigger: Option<Value> = None;
-    let origin = if asking { "box" } else { "command" };
-    // This session's folder in ~/.waldo/sessions. It is made with the first run.
-    let mut folder = store::SessionFolder::new(origin, json!({ "with": opts.with.clone(), "model": opts.model.clone() }));
+    // The task goes on with a steering note, so it is still the same question.
+    let mut steering = false;
     loop {
         let resolved = harness::resolve_target(opts.with.as_deref(), opts.model.as_deref(), opts.thinking);
         let (target, backend) = match resolved {
@@ -880,56 +880,58 @@ pub fn run(args: &[String]) -> ExitCode {
         };
 
         if asking && (state::stopped() || state::paused()) {
-            state::play("a new task typed into Waldo's box");
+            state::play();
+        }
+        if let Some(picked) = live.as_mut().and_then(overlay::Live::take_carry) {
+            talk = Some(picked);
+            with = None;
+            resume = None;
         }
         // A note queued for a task that is over would land in the wrong one.
-        let _ = state::take_steers();
-        let began = state::unix_seconds();
-        let clock = Instant::now();
-        let trace_id = history::new_id(began, &text);
-        let mut meta = run_meta(&target, &backend, &text, origin);
-        meta["session"] = json!(folder.id);
-        let traced;
-        let run_dir;
+        let _ = (state::take_steers(), state::steers_heard());
 
-        let (out, via_name): (Outcome, String) = match backend {
+        let direct = matches!(backend, Backend::DirectApi { .. });
+        let runs_on = format!("{}{}", target.id(), if direct { " by key" } else { "" });
+        let name = if direct { target.active_name() } else { target.name() }.to_string();
+        if with.as_ref().is_some_and(|w| *w != runs_on) {
+            talk = None;
+            resume = None;
+            thread = None;
+            steering = false;
+        }
+        let first = with.as_ref() != Some(&runs_on);
+        with = Some(runs_on);
+        let talk_now = talk.get_or_insert_with(|| Conversation::new(target.id(), &name));
+        (talk_now.ai, talk_now.ai_name) = (target.id().to_string(), name.clone());
+        if !steering {
+            talk_now.turns.push(Asked::new(&text));
+            talk_now.save();
+        }
+        // The turn that runs, apart from the ones before it. A steered one
+        // hands over what was done before the note.
+        let mut asked = talk_now.turns.pop().unwrap_or_default();
+        let before = if steering {
+            let mut c = talk_now.clone();
+            c.turns.push(asked.clone());
+            c
+        } else {
+            talk_now.clone()
+        };
+
+        let out: Outcome = match backend {
             Backend::DirectApi { key, model, thinking } => {
                 let agent = target.as_agent().unwrap_or(Agent::Claude);
-                last_acp_target = None;
-                if last_direct_agent != Some(agent) {
-                    direct_history.clear();
-                    last_direct_agent = Some(agent);
-                    thread = None;
-                    resume = None;
-                    println!(
-                        "Waldo runs this on {} ({model}, thinking: {}) with your API key.",
-                        agent.active_name(),
-                        thinking.id()
-                    );
+                if first {
+                    println!("Waldo runs this on {} ({model}, thinking: {}) with your API key.", agent.active_name(), thinking.id());
                 }
-                let continues = !direct_history.is_empty();
-                run_dir = folder.run_dir(&trace_id);
-                traced = trace::begin(&trace_id, &run_dir, with_links(meta, None, continues, prev_trace.as_deref(), trigger.take()));
-                let o = once_direct(
-                    agent,
-                    &key,
-                    &model,
-                    thinking,
-                    &text,
-                    &say,
-                    &shared,
-                    &session,
-                    &mut live,
-                    &mut direct_history,
-                    false,
-                );
-                (o, agent.active_name().to_string())
+                let mut past = talk_now.pairs();
+                if steering {
+                    past.push((asked.asked.clone(), if asked.answer.is_empty() { "I was cut short.".into() } else { asked.answer.clone() }));
+                }
+                once_direct(agent, &key, &model, thinking, &text, &say, &shared, &session, &mut live, &past, &mut asked, false)
             }
             Backend::Cli { bin, model, thinking } => {
                 let connector = target.connector().unwrap_or(Agent::Claude.connector());
-                last_direct_agent = None;
-                last_acp_target = None;
-                direct_history.clear();
                 let dir = match &thread {
                     Some((id, _, d)) if id == connector.id => d.clone(),
                     _ => match (connector.prepare)(&bin, &Server { waldo: &waldo, env: &env }) {
@@ -949,44 +951,30 @@ pub fn run(args: &[String]) -> ExitCode {
                         }
                     },
                 };
-                if thread.as_ref().map(|t| t.0.as_str()) != Some(connector.id) {
-                    resume = None;
+                if first {
                     println!("Waldo runs this on {}, on your {} plan.", connector.name, connector.plan);
                 }
                 thread = Some((connector.id.to_string(), bin.clone(), dir.clone()));
-                run_dir = folder.run_dir(&trace_id);
-                traced = trace::begin(
-                    &trace_id,
-                    &run_dir,
-                    with_links(meta, resume.as_deref(), resume.is_some(), prev_trace.as_deref(), trigger.take()),
-                );
                 let run = Run { target: &target, connector, bin: &bin, server: Server { waldo: &waldo, env: &env }, dir: &dir, say: &say };
-                let task = Task { text: &text, resume: resume.as_deref(), model: model.as_deref() };
-                let o = once(&run, &task, thinking, &shared, &session, &mut live);
-                resume = o.session.clone().or(resume);
-                (o, connector.name.to_string())
+                let words = if resume.is_some() { text.clone() } else { before.hand_over(&text) };
+                let task = Task { text: &words, resume: resume.as_deref(), model: model.as_deref() };
+                let o = once(&run, &task, &text, &mut asked, thinking, &shared, &session, &mut live);
+                resume = o.session.clone().or(resume).filter(|_| !connector.forgets);
+                o
             }
             Backend::Acp { spec, model, thinking } => {
-                last_direct_agent = None;
-                direct_history.clear();
-                thread = None;
-                if last_acp_target.as_deref() != Some(target.id()) {
-                    resume = None;
-                    last_acp_target = Some(target.id().to_string());
+                if first {
                     let model_note = model.as_deref().map(|m| format!(" ({m})")).unwrap_or_default();
                     println!("Waldo runs this on {}{model_note} over ACP.", target.name());
                 }
-                run_dir = folder.run_dir(&trace_id);
-                traced = trace::begin(
-                    &trace_id,
-                    &run_dir,
-                    with_links(meta, resume.as_deref(), resume.is_some(), prev_trace.as_deref(), trigger.take()),
-                );
                 let srv = Server { waldo: &waldo, env: &env };
+                let words = if resume.is_some() { text.clone() } else { before.hand_over(&text) };
                 let o = once_acp(
                     &target,
                     &spec,
+                    &words,
                     &text,
+                    &mut asked,
                     resume.as_deref(),
                     model.as_deref(),
                     thinking,
@@ -997,32 +985,32 @@ pub fn run(args: &[String]) -> ExitCode {
                     &mut live,
                 );
                 resume = o.session.clone().or(resume);
-                (o, target.name().to_string())
+                o
             }
         };
 
         let _ = std::fs::remove_file(&say);
+        // A screenshot an agent's end cut off in the middle.
+        state::sweep();
         // Steering the agent never read in this run goes on as the next user
         // turn on the same thread. A stop ends the task, and the notes with it.
         let late = state::take_steers();
+        asked.steers.extend(state::steers_heard());
+        asked.answer = out.answer.clone();
+        asked.ended = if out.stopped { "stopped" } else if out.ok { "done" } else { "not finished" }.into();
         let late = if out.stopped { Vec::new() } else { late };
         if !late.is_empty() {
-            trace::event("human.steer", json!({ "notes": late, "delivery": "user turn" }));
+            asked.ended = "cut short".into();
         }
-        // The trace's summary first, so the transcript can say what the run used.
-        if traced {
-            trace::finish(outcome_json(&out, !late.is_empty()));
-        }
-        remember(&trace_id, &folder.id, &text, target.id(), &via_name, began, clock, &out);
-        folder.add_run(store::run_entry(&trace_id, &store::read_json(&run_dir.join("run.json")).unwrap_or_default()));
-        prev_trace = Some(trace_id);
+        talk_now.turns.push(asked);
+        talk_now.save();
         if out.stopped {
             // A stop ends the task and the session with it. Nothing more opens.
             return ExitCode::SUCCESS;
         }
-        if !late.is_empty() {
+        steering = !late.is_empty();
+        if steering {
             text = late_steer(&late);
-            trigger = Some(json!({ "kind": "steer", "notes": late }));
             println!("Steering: the same thread carries on with your note.");
             continue;
         }
@@ -1030,7 +1018,7 @@ pub fn run(args: &[String]) -> ExitCode {
             return if out.ok { ExitCode::SUCCESS } else { ExitCode::from(1) };
         }
         let shown = if out.answer.is_empty() { out.note.clone() } else { out.answer };
-        match ask(&mut live, Some(&shown), &via_name, &out.note, out.report.as_ref()) {
+        match ask(&mut live, Some(&shown), &name, &out.note, out.report.as_ref()) {
             Some(next) => text = next,
             None => return ExitCode::SUCCESS,
         }
@@ -1047,88 +1035,6 @@ fn late_steer(notes: &[String]) -> String {
         s.push_str(n.trim());
     }
     s
-}
-
-/// What a run's trace starts with: the task and what it runs on.
-fn run_meta(target: &Target, backend: &Backend, task: &str, origin: &str) -> Value {
-    let fallback_model = || -> String {
-        target
-            .as_agent()
-            .map(|a| a.resolve_model(None, false))
-            .unwrap_or_default()
-    };
-    let (mode, model, thinking) = match backend {
-        Backend::DirectApi { model, thinking, .. } => ("api", model.clone(), *thinking),
-        Backend::Cli { model, thinking, .. } => ("cli", model.clone().unwrap_or_else(fallback_model), *thinking),
-        Backend::Acp { model, thinking, .. } => ("acp", model.clone().unwrap_or_else(fallback_model), *thinking),
-    };
-    json!({
-        "task": task,
-        "agent": target.id(),
-        "runner": if mode == "api" { target.active_name() } else { target.name() },
-        "plan": if mode == "api" { target.active_plan() } else { target.plan().to_string() },
-        "mode": mode,
-        "model": model,
-        "thinking": thinking.id(),
-        "origin": origin,
-    })
-}
-
-/// Links a run to its thread: the agent's session it resumes, whether it
-/// carries on a conversation, the run before it, and what started it.
-fn with_links(mut meta: Value, thread: Option<&str>, continues: bool, prev: Option<&str>, trigger: Option<Value>) -> Value {
-    meta["thread"] = json!(thread);
-    meta["continues"] = json!(continues);
-    meta["prev"] = json!(prev);
-    meta["trigger"] = trigger.unwrap_or(Value::Null);
-    meta
-}
-
-/// How a run ended, for its trace.
-fn outcome_json(out: &Outcome, steered_late: bool) -> Value {
-    json!({
-        "ok": out.ok,
-        "stopped": out.stopped,
-        "steered": out.steered || steered_late,
-        "note": out.note,
-        "answer": out.answer,
-        "report": out.report,
-        "session": out.session,
-        "steps": out.steps.iter().filter(|s| s.kind == "tool").count(),
-        "tool_errors": out.steps.iter().filter(|s| s.kind == "error").count(),
-    })
-}
-
-/// Puts one finished task in the history, with the steering typed during it:
-/// a line in history.jsonl, and its record and transcript in its run's folder.
-/// Its id is its run's id.
-#[allow(clippy::too_many_arguments)]
-fn remember(id: &str, session: &str, task: &str, agent_id: &str, via: &str, began: u64, clock: Instant, out: &Outcome) {
-    if task.trim().is_empty() {
-        return;
-    }
-    let steers: Vec<String> = state::steers_since(began).into_iter().map(|(_, t)| t).collect();
-    let mut steps = out.steps.clone();
-    for n in &steers {
-        steps.push(Step { kind: "steer".into(), text: n.clone() });
-    }
-    history::record(&Entry {
-        id: id.to_string(),
-        session: session.to_string(),
-        started: began,
-        ms: clock.elapsed().as_millis() as u64,
-        task: task.to_string(),
-        agent: agent_id.to_string(),
-        via: via.to_string(),
-        ok: out.ok,
-        stopped: out.stopped,
-        note: out.note.clone(),
-        answer: out.answer.clone(),
-        steps,
-        step_count: 0,
-        steers,
-        again: out.report.as_ref().and_then(|r| r["again"].as_str()).unwrap_or("").to_string(),
-    });
 }
 
 // ---- `waldo loop`: one primitive runtime loop -----------------------------
@@ -1357,17 +1263,18 @@ pub fn run_loop(args: &[String]) -> ExitCode {
         }
     }
 
-    let Some(session) = Session::take() else {
+    let Some(session) = take_session() else {
         eprintln!("Waldo is already working on a task. Wait for it to finish, or stop it with `waldo stop`.");
         return ExitCode::from(1);
     };
     if state::stopped() {
-        eprintln!("Waldo is stopped: {}. Run `waldo play`, then try again.", state::stop_reason());
+        eprintln!("Waldo is stopped. Run `waldo play`, then try again.");
         return ExitCode::from(1);
     }
 
     session::lead_group();
     session::catch_ends();
+    let _leaving = Leaving;
     let waldo = match std::env::current_exe() {
         Ok(p) => p.canonicalize().unwrap_or(p),
         Err(e) => {
@@ -1375,7 +1282,7 @@ pub fn run_loop(args: &[String]) -> ExitCode {
             return ExitCode::from(1);
         }
     };
-    let say = state::tmp_dir().join(format!("say-{}.json", std::process::id()));
+    let say = state::run_dir().join(format!("say-{}.json", std::process::id()));
     let sock = overlay_sock_path();
     if let Some(b) = opts.base.bypass {
         std::env::set_var("WALDO_BYPASS", if b { "1" } else { "0" });
@@ -1401,18 +1308,18 @@ pub fn run_loop(args: &[String]) -> ExitCode {
     if let Some(l) = live.as_ref() {
         put(&shared.box_pid, Some(l.pid() as i32));
     }
-    watch(shared.clone(), say.clone(), sock.clone());
+    watch(shared.clone());
 
     let started = Instant::now();
-    // The loop's folder in ~/.waldo/sessions: one run per tick that ran.
-    let mut folder = store::SessionFolder::new("loop", json!({ "task": template, "every_ms": opts.every.as_millis() as u64 }));
     let mut watcher: Option<Executor> = opts.on_change.then(Executor::new);
     let mut last_hash: Option<u64> = None;
     let mut thread: Option<(String, PathBuf, PathBuf)> = None;
     let mut last_acp_target: Option<String> = None;
     let mut resume: Option<String> = None;
-    let mut direct_history: Vec<(String, String)> = Vec::new();
     let mut last_direct_agent: Option<Agent> = None;
+    // The ticks so far, for --resume-thread. In memory only: a loop is not a
+    // conversation, and gets no entry in the history.
+    let mut talk = Conversation::default();
 
     let mut tick: usize = 0;
     let mut item_idx: usize = 0;
@@ -1464,7 +1371,6 @@ pub fn run_loop(args: &[String]) -> ExitCode {
                     last_hash = Some(h);
                     skipped += 1;
                     println!("[loop tick {tick}] baseline captured (0 tokens)");
-                    state::audit(json!({ "event": "loop_tick", "tick": tick, "action": "baseline", "hash": format!("{h:016x}") }));
                     if opts.times.is_some_and(|m| tick >= m) {
                         break;
                     }
@@ -1476,7 +1382,6 @@ pub fn run_loop(args: &[String]) -> ExitCode {
                 Some(prev) if prev == h => {
                     skipped += 1;
                     println!("[loop tick {tick}] unchanged, skipped (0 tokens)");
-                    state::audit(json!({ "event": "loop_tick", "tick": tick, "action": "skipped", "hash": format!("{h:016x}") }));
                     if opts.times.is_some_and(|m| tick >= m) {
                         break;
                     }
@@ -1503,24 +1408,19 @@ pub fn run_loop(args: &[String]) -> ExitCode {
         };
 
         let text = expand_task(&template, current_item.as_deref(), tick);
-        let tick_t0 = Instant::now();
         println!("[loop tick {tick}] running");
-        let trace_id = history::new_id(state::unix_seconds(), &text);
-        let mut meta = run_meta(&target, &backend, &text, "loop");
-        meta["session"] = json!(folder.id);
-        let tick_trigger = json!({ "kind": "loop", "tick": tick, "item": current_item });
-        let traced;
-        let run_dir;
+        let mut asked = Asked::new(&text);
+        if !opts.resume_thread {
+            talk.turns.clear();
+        }
         let out = match backend {
             Backend::DirectApi { key, model, thinking } => {
                 let agent = target.as_agent().unwrap_or(Agent::Claude);
                 last_acp_target = None;
-                if !opts.resume_thread || last_direct_agent != Some(agent) {
-                    direct_history.clear();
+                if last_direct_agent != Some(agent) {
+                    talk.turns.clear();
                     last_direct_agent = Some(agent);
                 }
-                run_dir = folder.run_dir(&trace_id);
-                traced = trace::begin(&trace_id, &run_dir, with_links(meta, None, !direct_history.is_empty(), None, Some(tick_trigger.clone())));
                 once_direct(
                     agent,
                     &key,
@@ -1531,7 +1431,8 @@ pub fn run_loop(args: &[String]) -> ExitCode {
                     &shared,
                     &session,
                     &mut live,
-                    &mut direct_history,
+                    &talk.pairs(),
+                    &mut asked,
                     true,
                 )
             }
@@ -1551,37 +1452,38 @@ pub fn run_loop(args: &[String]) -> ExitCode {
                 };
                 if thread.as_ref().map(|t| t.0.as_str()) != Some(connector.id) {
                     resume = None;
+                    talk.turns.clear();
                     println!("Waldo loops on {}, on your {} plan.", connector.name, connector.plan);
                 }
                 thread = Some((connector.id.to_string(), bin.clone(), dir.clone()));
                 let run = Run { target: &target, connector, bin: &bin, server: Server { waldo: &waldo, env: &env }, dir: &dir, say: &say };
                 let use_resume = if opts.resume_thread { resume.as_deref() } else { None };
-                run_dir = folder.run_dir(&trace_id);
-                traced = trace::begin(&trace_id, &run_dir, with_links(meta, use_resume, use_resume.is_some(), None, Some(tick_trigger.clone())));
-                let task = Task { text: &text, resume: use_resume, model: model.as_deref() };
-                let o = once(&run, &task, thinking, &shared, &session, &mut live);
+                let words = if use_resume.is_some() { text.clone() } else { talk.hand_over(&text) };
+                let task = Task { text: &words, resume: use_resume, model: model.as_deref() };
+                let o = once(&run, &task, &text, &mut asked, thinking, &shared, &session, &mut live);
                 if opts.resume_thread {
-                    resume = o.session.clone().or(resume);
+                    resume = o.session.clone().or(resume).filter(|_| !connector.forgets);
                 }
                 o
             }
             Backend::Acp { spec, model, thinking } => {
                 last_direct_agent = None;
-                direct_history.clear();
                 thread = None;
                 if last_acp_target.as_deref() != Some(target.id()) {
                     resume = None;
+                    talk.turns.clear();
                     last_acp_target = Some(target.id().to_string());
                     println!("Waldo loops on {} over ACP.", target.name());
                 }
                 let use_resume = if opts.resume_thread { resume.as_deref() } else { None };
-                run_dir = folder.run_dir(&trace_id);
-                traced = trace::begin(&trace_id, &run_dir, with_links(meta, use_resume, use_resume.is_some(), None, Some(tick_trigger.clone())));
+                let words = if use_resume.is_some() { text.clone() } else { talk.hand_over(&text) };
                 let srv = Server { waldo: &waldo, env: &env };
                 let o = once_acp(
                     &target,
                     &spec,
+                    &words,
                     &text,
+                    &mut asked,
                     use_resume,
                     model.as_deref(),
                     thinking,
@@ -1598,24 +1500,10 @@ pub fn run_loop(args: &[String]) -> ExitCode {
             }
         };
         let _ = std::fs::remove_file(&say);
-        if traced {
-            trace::finish(outcome_json(&out, false));
-        }
-        // A tick's run keeps its record in its folder, traced or not.
-        store::merge_json(
-            &run_dir.join("run.json"),
-            &json!({
-                "id": trace_id,
-                "session": folder.id,
-                "task": text,
-                "trigger": tick_trigger,
-                "ok": out.ok,
-                "stopped": out.stopped,
-                "note": out.note,
-                "answer": out.answer,
-            }),
-        );
-        folder.add_run(store::run_entry(&trace_id, &store::read_json(&run_dir.join("run.json")).unwrap_or_default()));
+        state::sweep();
+        asked.answer = out.answer.clone();
+        asked.ended = if out.ok { "done" } else { "not finished" }.into();
+        talk.turns.push(asked);
 
         ran += 1;
         if !out.ok {
@@ -1630,16 +1518,6 @@ pub fn run_loop(args: &[String]) -> ExitCode {
             let after = exec.call("see", &see_args);
             last_hash = Some(fnv1a64(&after.text));
         }
-        state::audit(json!({
-            "event": "loop_tick",
-            "tick": tick,
-            "action": "ran",
-            "ok": out.ok,
-            "stopped": out.stopped,
-            "ms": tick_t0.elapsed().as_millis() as u64,
-            "item": current_item,
-        }));
-
         if out.ok {
             if let (Some(cp), Some(it)) = (opts.checkpoint.as_deref(), current_item.as_deref()) {
                 append_checkpoint(cp, it);
@@ -1742,7 +1620,7 @@ mod tests {
     #[test]
     fn the_words_are_the_task_and_flags_are_not() {
         let o = parse(&args(&["send", "Dana", "the", "total"]), env(&[])).unwrap();
-        assert_eq!(o, Opts { with: None, model: None, thinking: None, bypass: None, exhaust: None, task: Some("send Dana the total".into()), keep_box: false, library: false });
+        assert_eq!(o, Opts { with: None, model: None, thinking: None, bypass: None, exhaust: None, task: Some("send Dana the total".into()), keep_box: false, library: false, carry_on: None });
         let o = parse(&args(&["--box", "rename", "the", "files"]), env(&[])).unwrap();
         assert!(o.keep_box && !o.library && o.task.as_deref() == Some("rename the files"));
         assert!(parse(&args(&["--library"]), env(&[])).unwrap().library);

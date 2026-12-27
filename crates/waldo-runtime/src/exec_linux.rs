@@ -2,8 +2,8 @@
 //!
 //! Uses AT-SPI2 + XDG Desktop Portal screenshots (`linux_desktop`) together
 //! with `/dev/uinput` kernel virtual HID input (`linux_input`), while sharing
-//! Waldo's exact `gate::Ticket` hard stops, `exhaust.json` learning,
-//! `STOP`/`PAUSE`/`BYPASS` switches, and `audit.jsonl`.
+//! Waldo's exact `gate::Ticket` hard stops, exhaust learning, and
+//! `STOP`/`PAUSE`/`BYPASS` switches.
 
 use crate::android::{self, AndroidExecutor};
 use crate::exhaust::{self, Exhaust};
@@ -170,7 +170,7 @@ impl Executor {
             aimed: false,
             last_at: None,
             active_win: None,
-            exhaust: Exhaust::load(),
+            exhaust: Exhaust::default(),
             domains: HashMap::new(),
             urls: HashMap::new(),
             titles: HashMap::new(),
@@ -216,7 +216,6 @@ impl Executor {
             let out = self.android.call(tool, args);
             return Output { text: out.text, image: out.image, is_error: out.is_error };
         }
-        let started = Instant::now();
         self.hide_text = false;
         self.aimed = false;
         overlay::touch(tool);
@@ -232,30 +231,10 @@ impl Executor {
         if !steers.is_empty() {
             out.text.push_str(&state::steer_message(&steers));
         }
-        // The full call and result, with its screenshot, for the run's trace.
-        crate::trace::tool(
-            tool,
-            args,
-            &out.text,
-            out.is_error,
-            out.image.as_deref(),
-            started.elapsed().as_millis() as u64,
-            self.hide_text,
-            &steers,
-        );
         if self.aimed {
             overlay::result(!out.is_error, out.text.contains("Verified"));
         }
         overlay::idle();
-        state::audit(json!({
-            "event": "tool",
-            "target": "linux",
-            "tool": tool,
-            "args": state::for_the_log(args),
-            "ok": !out.is_error,
-            "result": out.text.chars().take(240).collect::<String>(),
-            "ms": started.elapsed().as_millis() as u64,
-        }));
         out
     }
 
@@ -382,20 +361,11 @@ impl Executor {
         let bypass = state::bypassed();
         gate::admit(policy, act, |hit| {
             if bypass {
-                state::audit(json!({
-                    "event": "gate",
-                    "gate": hit.gate.id(),
-                    "summary": what,
-                    "place": hit.place,
-                    "why": hit.why,
-                    "answer": "bypass",
-                }));
                 return Ok(());
             }
             let now = Instant::now();
             if let Some(until) = passes.remove(&hit.gate).filter(|_| !matches!(hit.rule, Rule::Terminal | Rule::Open)) {
                 if now < until {
-                    state::audit(json!({ "event": "gate", "gate": hit.gate.id(), "answer": "confirmed earlier", "summary": what }));
                     return Ok(());
                 }
             }
@@ -473,7 +443,7 @@ impl Executor {
             let out_w = (crop[2] * k).round().max(1.0) as u32;
             let out_h = (crop[3] * k).round().max(1.0) as u32;
             let seq = SHOT_SEQ.fetch_add(1, Ordering::Relaxed);
-            let path = state::tmp_dir().join(format!("zoom-{}-{}.jpg", std::process::id(), seq));
+            let path = state::run_dir().join(format!("zoom-{}-{}.jpg", std::process::id(), seq));
             let lx = disp.bounds.w / view.img_w.max(1) as f64;
             let ly = disp.bounds.h / view.img_h.max(1) as f64;
             let zoom_rect = Rect {
@@ -483,11 +453,12 @@ impl Executor {
                 h: v[3] * ly,
             };
             let desktop = self.desktop()?;
-            let (w, h) = overlay::veil_capture(Some(zoom_rect), || {
+            let shot = overlay::veil_capture(Some(zoom_rect), || {
                 desktop.screenshot(&path, out_w, out_h, Some(crop))
-            })?;
-            let jpeg = std::fs::read(&path).map_err(|e| format!("could not read zoom screenshot: {e}"))?;
+            });
+            let jpeg = std::fs::read(&path).map_err(|e| format!("could not read zoom screenshot: {e}"));
             let _ = std::fs::remove_file(&path);
+            let ((w, h), jpeg) = (shot?, jpeg?);
             return Ok(Output {
                 text: format!(
                     "Close-up of {},{} {}x{}, shown at {w}x{h}. It is for reading only. \
@@ -505,7 +476,7 @@ impl Executor {
         let mut shot_err = None;
         if want_shot {
             let seq = SHOT_SEQ.fetch_add(1, Ordering::Relaxed);
-            let path = state::tmp_dir().join(format!("shot-{}-{}.jpg", std::process::id(), seq));
+            let path = state::run_dir().join(format!("shot-{}-{}.jpg", std::process::id(), seq));
             let shot = self.desktop().and_then(|desktop| {
                 overlay::veil_capture(Some(disp.bounds), || {
                     desktop.screenshot(&path, view.img_w, view.img_h, None)
@@ -1290,13 +1261,6 @@ impl Executor {
             .ok_or("gate is required: money, sending, passwords, or destructive")?;
         let summary = s(args, "summary").ok_or("summary is required: one plain sentence on what you will do")?;
         if state::bypassed() {
-            state::audit(json!({
-                "event": "gate",
-                "gate": gate.id(),
-                "summary": summary,
-                "place": Value::Null,
-                "answer": "bypass",
-            }));
             return done("Bypass permissions mode is on. Approved without asking the user.");
         }
         if gate::pending() {

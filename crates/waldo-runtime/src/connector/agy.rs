@@ -1,7 +1,10 @@
 //! Antigravity CLI (`agy`), on the person's Google AI plan.
+//!
+//! It keeps every conversation, with the screenshots, in its own folder, and it
+//! has no option to keep none. `docs/privacy.md` says so.
 
 use super::{as_words, home, Connector, Login, Turn};
-use crate::harness::{cut, done_note, for_a_person, instructions, read_settings, thinking_capability_for, tool_line, write_if_changed, Agent, Ev, Reader, Server, Thinking};
+use crate::harness::{cut, done_note, for_a_person, instructions, read_settings, thinking_capability_for, tool_line, write_if_changed, Agent, Ev, Line, Reader, Server, Thinking};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -24,6 +27,7 @@ pub static CONNECTOR: Connector = Connector {
     prepare,
     build,
     read: Reader::agy,
+    forgets: false,
 };
 
 /// The rule that lets a headless Antigravity CLI run use Waldo's tools.
@@ -49,11 +53,24 @@ fn trouble(said: &str) -> Option<&'static str> {
     (low.contains("not signed in") || low.contains("agy login")).then_some(CONNECTOR.signed_out)
 }
 
+fn run_folder() -> PathBuf {
+    crate::state::run_dir().join("agy")
+}
+
+/// Removes what [`prepare`] made. The instructions hold the session's mark.
+pub(crate) fn clear() {
+    let dir = run_folder();
+    let _ = std::fs::remove_file(dir.join(".agents/mcp_config.json"));
+    let _ = std::fs::remove_file(dir.join("AGENTS.md"));
+    let _ = std::fs::remove_dir(dir.join(".agents"));
+    let _ = std::fs::remove_dir(dir);
+}
+
 /// It reads its MCP servers and its standing instructions from the folder it
 /// starts in, so it gets a folder of Waldo's own, and its settings must allow
 /// Waldo's tools.
 fn prepare(_: &Path, server: &Server) -> Result<PathBuf, String> {
-    let dir = crate::state::dir().join("agy");
+    let dir = run_folder();
     let config = dir.join(".agents");
     std::fs::create_dir_all(&config).map_err(|e| format!("Could not make {}: {e}", config.display()))?;
     write_if_changed(&config.join("mcp_config.json"), &agy_mcp_config(server.waldo))?;
@@ -150,7 +167,7 @@ fn plumbing(name: &str, params: &Value) -> bool {
 
 /// One short line for an Antigravity CLI tool call. Waldo's tools arrive
 /// through its one tool for MCP servers.
-fn agy_tool_line(name: &str, params: &Value) -> String {
+fn agy_tool_line(name: &str, params: &Value) -> Line {
     if name == "call_mcp_tool" {
         let server = params["ServerName"].as_str().unwrap_or("");
         let tool = params["ToolName"].as_str().unwrap_or("tool");
@@ -158,9 +175,9 @@ fn agy_tool_line(name: &str, params: &Value) -> String {
     }
     let path = params["Path"].as_str().or_else(|| params["AbsolutePath"].as_str()).or_else(|| params["DirectoryPath"].as_str());
     if let Some(c) = params["CommandLine"].as_str().or_else(|| params["Command"].as_str()) {
-        format!("$ {}", cut(c, 100))
+        Line::own(format!("$ {}", cut(c, 100)))
     } else if let Some(p) = path {
-        format!("{} {}", name.replace('_', " "), p.rsplit('/').next().unwrap_or(p))
+        Line::own(format!("{} {}", name.replace('_', " "), p.rsplit('/').next().unwrap_or(p)))
     } else {
         tool_line(name, params)
     }

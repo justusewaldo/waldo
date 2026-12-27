@@ -153,7 +153,7 @@ echo '{"type":"end"}'
             [
                 Ev::Session("s-1".into()),
                 Ev::Say("Opening Notes.".into()),
-                Ev::Tool("app open Notes".into()),
+                Ev::Tool(tool_line("mcp__waldo__app", &serde_json::json!({ "action": "open", "name": "Notes" }))),
                 Ev::Say("Notes is open.".into()),
                 Ev::Done { ok: true, note: "Done in 0 seconds, 1 step.".into(), answer: "Notes is open.".into() },
             ]

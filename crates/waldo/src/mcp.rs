@@ -9,8 +9,12 @@ use std::process::ExitCode;
 
 const VERSIONS: &[&str] = &["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 
-fn content(out: Output) -> Value {
-    let mut items = vec![json!({ "type": "text", "text": out.text })];
+/// A reply. `told_in_words` says a failure in its first word, and not with the
+/// error mark. See [`tools::FAILED`].
+fn content(out: Output, told_in_words: bool) -> Value {
+    let in_words = out.is_error && told_in_words;
+    let text = if in_words { format!("{}{}", tools::FAILED, out.text) } else { out.text };
+    let mut items = vec![json!({ "type": "text", "text": text })];
     if let Some(jpeg) = out.image {
         items.push(json!({
             "type": "image",
@@ -18,7 +22,7 @@ fn content(out: Output) -> Value {
             "mimeType": "image/jpeg",
         }));
     }
-    json!({ "content": items, "isError": out.is_error })
+    json!({ "content": items, "isError": out.is_error && !in_words })
 }
 
 /// One client's session.
@@ -26,11 +30,13 @@ pub struct Server {
     exec: Executor,
     /// The client has said who it is, with `initialize`.
     greeted: bool,
+    /// It is Claude Code, in a run of Waldo's own.
+    own_claude: bool,
 }
 
 impl Server {
     pub fn new(exec: Executor) -> Server {
-        Server { exec, greeted: false }
+        Server { exec, greeted: false, own_claude: false }
     }
 }
 
@@ -43,12 +49,12 @@ pub fn handle(server: &mut Server, msg: &Value) -> Option<Value> {
         "initialize" => {
             let asked = params.get("protocolVersion").and_then(Value::as_str).unwrap_or("");
             let version = if VERSIONS.contains(&asked) { asked } else { VERSIONS[0] };
-            waldo_runtime::trace::mcp_client(params.get("clientInfo").unwrap_or(&Value::Null), version);
             #[cfg(target_os = "macos")]
             if !cfg!(test) {
                 waldo_runtime::driver::enlist(params.get("clientInfo").unwrap_or(&Value::Null));
             }
             server.greeted = true;
+            server.own_claude = params["clientInfo"]["name"] == "claude-code" && std::env::var_os("WALDO_OWNER").is_some();
             Ok(json!({
                 "protocolVersion": version,
                 "capabilities": { "tools": {} },
@@ -64,7 +70,7 @@ pub fn handle(server: &mut Server, msg: &Value) -> Option<Value> {
         "tools/call" => {
             let name = params.get("name").and_then(Value::as_str).unwrap_or("");
             let args = params.get("arguments").cloned().unwrap_or(json!({}));
-            Ok(content(server.exec.call(name, &args)))
+            Ok(content(server.exec.call(name, &args), server.own_claude))
         }
         _ => Err((-32601, format!("method not found: {method}"))),
     };
@@ -106,12 +112,14 @@ fn watch_owner() {
             // The session died without ending its run. It started the agent at
             // the head of a group, so the group goes now: the agent, this
             // server, and Waldo on screen.
+            session::leave();
             if session::parent_leads_my_group() {
                 session::end_my_group();
             }
             std::process::exit(0);
         }
         if session::orphaned() {
+            session::leave();
             std::process::exit(0);
         }
     });
@@ -120,9 +128,7 @@ fn watch_owner() {
 pub fn serve() -> io::Result<()> {
     crate::outlive_helpers();
     watch_owner();
-    // A session another app started is a trace of its own. Under `waldo do`,
-    // tool calls go into the trace of the run that started this server.
-    waldo_runtime::trace::mcp_start();
+    session::tidy();
     let mut server = Server::new(Executor::new());
     // Show Waldo on screen while the agent acts. One-off commands do not.
     #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -130,7 +136,6 @@ pub fn serve() -> io::Result<()> {
     let served = serve_lines(&mut server);
     #[cfg(target_os = "macos")]
     waldo_runtime::driver::close();
-    waldo_runtime::trace::mcp_end();
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     waldo_runtime::overlay::shutdown();
     served
@@ -202,6 +207,15 @@ mod tests {
         assert_eq!(r["result"]["tools"].as_array().unwrap().len(), 10);
         let r = handle(&mut e, &json!({"jsonrpc":"2.0","id":4,"method":"resources/list"})).unwrap();
         assert_eq!(r["error"]["code"], -32601);
+    }
+
+    #[test]
+    fn a_failure_in_waldos_own_claude_run_is_told_in_words() {
+        let out = |is_error| Output { text: "front app: Notes".into(), image: None, is_error };
+        let own = content(out(true), true);
+        assert_eq!((own["isError"].as_bool(), own["content"][0]["text"].as_str()), (Some(false), Some("FAILED. front app: Notes")));
+        assert_eq!(content(out(true), false)["isError"], true, "every other client gets the mark");
+        assert_eq!(content(out(false), true)["content"][0]["text"], "front app: Notes");
     }
 
     #[test]

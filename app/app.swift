@@ -24,8 +24,8 @@ let pauseFile = state.appendingPathComponent("PAUSE").path
 let bypassFile = state.appendingPathComponent("BYPASS").path
 let cornerOnFile = state.appendingPathComponent("CORNER_ON").path
 let edgeOnFile = state.appendingPathComponent("EDGE_ON").path
-let traceOnFile = state.appendingPathComponent("TRACE_ON").path
-let logDir = home.appendingPathComponent("Library/Logs/Waldo")
+/// Files that are there only while Waldo runs.
+let runDir = state.appendingPathComponent("run")
 /// Everything Waldo has done, one folder per session, run, and workflow, as
 /// Claude Code keeps ~/.claude. WALDO_DATA moves it.
 let dataDir: URL = {
@@ -60,7 +60,6 @@ func bypassNow() -> Bool {
 }
 func cornerStopOn() -> Bool { FileManager.default.fileExists(atPath: cornerOnFile) }
 func edgeStopOn() -> Bool { FileManager.default.fileExists(atPath: edgeOnFile) }
-func tracesOn() -> Bool { FileManager.default.fileExists(atPath: traceOnFile) }
 
 /// A saved workflow, as `waldo workflow` keeps it: a folder in
 /// ~/.waldo/workflows with its workflow.json.
@@ -100,7 +99,7 @@ struct TaskNow {
 func alive(_ pid: pid_t) -> Bool { pid > 1 && (kill(pid, 0) == 0 || errno == EPERM) }
 
 func currentTask() -> TaskNow? {
-    guard let data = try? Data(contentsOf: state.appendingPathComponent("task.json")),
+    guard let data = try? Data(contentsOf: runDir.appendingPathComponent("task.json")),
           let v = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
           let pid = (v["pid"] as? NSNumber)?.int32Value, alive(pid) else { return nil }
     return TaskNow(pid: pid, group: (v["group"] as? NSNumber)?.int32Value,
@@ -376,15 +375,13 @@ func readGrants(path: String, cachedOnly: Bool = false) -> Grants {
                   spend: (v["spend"] as? String) ?? "")
 }
 
-/// Where the app writes what it last saw, so `waldo status` can say how the app is doing.
+/// What macOS lets the app do, for `waldo status`. It is there while the app is.
+let appFile = runDir.appendingPathComponent("app-\(getpid()).json")
+
 func record(_ g: Grants) {
-    let f = ISO8601DateFormatter()
-    let v: [String: Any] = ["accessibility": g.act, "screen_recording": g.see, "agent": g.agent != nil,
-                            "agent_id": g.agent ?? NSNull(), "ready": g.ready,
-                            "checked": f.string(from: Date()), "app": Bundle.main.bundlePath]
-    if let data = try? JSONSerialization.data(withJSONObject: v) {
-        try? data.write(to: state.appendingPathComponent("app.json"), options: .atomic)
-    }
+    let v: [String: Any] = ["accessibility": g.act, "screen_recording": g.see, "agent": g.agent != nil]
+    try? FileManager.default.createDirectory(at: runDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+    if let data = try? JSONSerialization.data(withJSONObject: v) { try? data.write(to: appFile) }
 }
 
 /// The user's PATH as their login shell has it. An app opened from Finder
@@ -457,6 +454,7 @@ final class Welcome: NSObject, WKScriptMessageHandler {
         window.title = "Welcome to Waldo"
         window.isReleasedWhenClosed = false
         let config = WKWebViewConfiguration()
+        config.websiteDataStore = .nonPersistent()
         web = WKWebView(frame: window.contentRect(forFrameRect: window.frame), configuration: config)
         super.init()
         config.userContentController.add(self, name: "waldo")
@@ -675,24 +673,20 @@ final class WaldoApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     let settingsItem = NSMenuItem(title: "Settings", action: nil, keyEquivalent: "")
     let cornerItem = NSMenuItem(title: "Stop at Top-Left Corner", action: #selector(toggleCorner), keyEquivalent: "")
     let edgeItem = NSMenuItem(title: "Stop at Right Edge", action: #selector(toggleEdge), keyEquivalent: "")
-    /// Off by default. On, every run is recorded in full: model calls, tool
-    /// calls, screenshots, and what the person did.
-    let tracesItem = NSMenuItem(title: "Keep Screenshots and Full Run Records", action: #selector(toggleTraces), keyEquivalent: "")
+    /// How long a conversation stays in the history.
+    let keepItem = NSMenuItem(title: "History", action: nil, keyEquivalent: "")
     /// Saved workflows, one click each.
     let workflowsItem = NSMenuItem(title: "Workflows", action: nil, keyEquivalent: "")
     /// The switches as last seen, so the menu bar glove shows them.
     var isPaused = false
     var isStopped = false
     var isBypassed = false
-    /// What the person's own Gemini key has cost this month, by Waldo's own count.
-    let spendItem = NSMenuItem(title: "Your Gemini Key", action: #selector(showSpend), keyEquivalent: "")
     let loginItem = NSMenuItem(title: "Open at Login", action: #selector(toggleLoginItem), keyEquivalent: "")
     /// The AI tasks run on: Claude, Gemini, or ChatGPT, each on its own plan.
     let runsOn = NSMenuItem(title: "Runs On", action: nil, keyEquivalent: "")
 
     func applicationDidFinishLaunching(_ n: Notification) {
         path = loginPath()
-        try? FileManager.default.createDirectory(at: logDir, withIntermediateDirectories: true)
         item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         if let icon = NSImage(named: "MenuIcon") {
             icon.isTemplate = true
@@ -815,8 +809,6 @@ final class WaldoApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         workflowsItem.submenu = NSMenu()
         m.addItem(workflowsItem)
         m.addItem(.separator())
-        spendItem.toolTip = "What Waldo has used on your own key, by his own count, and the limit he stops at. waldo budget changes it. A click opens Google's page, which has the real bill."
-        m.addItem(spendItem)
         // Everything set once and left alone lives in Settings.
         let settings = NSMenu()
         runsOn.submenu = NSMenu()
@@ -850,12 +842,19 @@ final class WaldoApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         always.isEnabled = false
         settings.addItem(always)
         settings.addItem(.separator())
-        tracesItem.target = self
-        tracesItem.toolTip = "Keep every model call, tool call, and screenshot of each run in its folder in ~/.waldo. With this off, a run keeps its task, steps, answer, and usage."
-        settings.addItem(tracesItem)
-        settings.addItem(NSMenuItem(title: "Save Last Transcript", action: #selector(saveTranscript), keyEquivalent: ""))
-        settings.addItem(NSMenuItem(title: "Show Activity Log", action: #selector(showLog), keyEquivalent: ""))
-        settings.addItem(NSMenuItem(title: "Open Waldo Folder", action: #selector(openWaldoFolder), keyEquivalent: ""))
+        let keep = NSMenu()
+        for (title, id) in [("Off", "off"), ("Keep 7 Days", "7"), ("Keep 30 Days", "30"), ("Keep Until I Delete It", "forever")] {
+            let i = NSMenuItem(title: title, action: #selector(keepHistory(_:)), keyEquivalent: "")
+            i.representedObject = id
+            i.target = self
+            keep.addItem(i)
+        }
+        keep.addItem(.separator())
+        let clear = NSMenuItem(title: "Clear History…", action: #selector(clearHistory), keyEquivalent: "")
+        clear.target = self
+        keep.addItem(clear)
+        keepItem.submenu = keep
+        settings.addItem(keepItem)
         for i in settings.items where i.action != nil && i.target == nil { i.target = self }
         settingsItem.submenu = settings
         m.addItem(settingsItem)
@@ -883,14 +882,9 @@ final class WaldoApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         steerItem.isHidden = !(running || paused()) || stopped()
         cornerItem.state = cornerStopOn() ? .on : .off
         edgeItem.state = edgeStopOn() ? .on : .off
-        tracesItem.state = tracesOn() ? .on : .off
+        let word = (try? String(contentsOf: state.appendingPathComponent("history_keep"), encoding: .utf8))?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "30"
+        for i in keepItem.submenu?.items ?? [] { i.state = i.representedObject as? String == word ? .on : .off }
         fillWorkflows()
-        // The month so far, fresh each time the menu opens.
-        let s = spendNow()
-        spendItem.title = "Your Gemini key: \(s ?? grants.spend)"
-        // It is about a key the person added, so it shows only with one.
-        let googleKey = grants.ais.contains { $0.id == "gemini" && $0.hasKey }
-        spendItem.isHidden = !googleKey || (s ?? grants.spend).isEmpty
         bypassItem.state = b ? .on : .off
         bypassItem.toolTip = "Skip hard-stop confirmation dialogs for money, sending, passwords, and destructive actions."
         loginItem.state = SMAppService.mainApp.status == .enabled ? .on : .off
@@ -1042,39 +1036,6 @@ final class WaldoApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc func showLibrary() { ask(["--library"]) }
 
-    /// This month's total from the file the waldo command keeps, or nil.
-    func spendNow() -> String? {
-        guard let data = try? Data(contentsOf: state.appendingPathComponent("spend.json")),
-              let v = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
-              let usd = (v["usd"] as? NSNumber)?.doubleValue,
-              let limit = (v["month_limit"] as? NSNumber)?.doubleValue else { return nil }
-        let f = DateFormatter()
-        f.locale = Locale(identifier: "en_US_POSIX")
-        f.timeZone = TimeZone(identifier: "UTC")
-        f.dateFormat = "yyyy-MM"
-        let now = (v["month"] as? String) == f.string(from: Date()) ? usd : 0
-        return String(format: "US$%.2f of US$%.0f this month", now, limit)
-    }
-
-    /// Google's own page for the person's account, where the real bill is.
-    @objc func showSpend() {
-        if let url = URL(string: "https://aistudio.google.com/spend") { NSWorkspace.shared.open(url) }
-    }
-
-    @objc func saveTranscript() {
-        let (code, out) = waldoOutput(["transcript", "last"])
-        let path = out.split(separator: "\n").last.map(String.init) ?? ""
-        if code == 0, FileManager.default.fileExists(atPath: path) {
-            NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)])
-        } else {
-            NSApp.activate(ignoringOtherApps: true)
-            let alert = NSAlert()
-            alert.messageText = "No transcript yet"
-            alert.informativeText = "Waldo saves a transcript once he has run a task. Ask him for one, then try again."
-            alert.runModal()
-        }
-    }
-
     /// A note for the AI mid task. Its next step reads it, and a pause ends.
     @objc func steerFromMenu() {
         NSApp.activate(ignoringOtherApps: true)
@@ -1102,16 +1063,21 @@ final class WaldoApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         waldo(["edge", edgeStopOn() ? "off" : "on"])
     }
 
-    @objc func toggleTraces() {
-        waldo(["traces", tracesOn() ? "off" : "on"])
+    /// Off keeps nothing new, and asks what to do with what is there.
+    @objc func keepHistory(_ sender: NSMenuItem) {
+        guard let id = sender.representedObject as? String else { return }
+        waldo(["history", "keep", id])
+        if id == "off" { clearHistory() }
     }
 
-    /// ~/.waldo: every session, run, trace, transcript, and workflow, one folder each.
-    @objc func openWaldoFolder() {
-        let (code, out) = waldoOutput(["traces", "path"])
-        let path = code == 0 && !out.isEmpty ? out : dataDir.path
-        try? FileManager.default.createDirectory(atPath: path, withIntermediateDirectories: true)
-        NSWorkspace.shared.open(URL(fileURLWithPath: path))
+    @objc func clearHistory() {
+        NSApp.activate(ignoringOtherApps: true)
+        let alert = NSAlert()
+        alert.messageText = "Delete all conversations?"
+        alert.informativeText = "They are gone for good. Your saved workflows stay."
+        alert.addButton(withTitle: "Keep Them")
+        alert.addButton(withTitle: "Delete All")
+        if alert.runModal() == .alertSecondButtonReturn { waldo(["history", "clear", "--yes"]) }
     }
 
     @objc func refreshDiscovery() {
@@ -1327,27 +1293,24 @@ final class WaldoApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         p.arguments = ["do"] + extra
         p.environment = sanitizedEnv(path: path)
         p.currentDirectoryURL = home
-        let log = logDir.appendingPathComponent("tasks.log")
-        if !FileManager.default.fileExists(atPath: log.path) { FileManager.default.createFile(atPath: log.path, contents: nil) }
-        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: log.path)
-        if let handle = try? FileHandle(forWritingTo: log) {
-            handle.seekToEndOfFile()
-            p.standardOutput = handle
-            p.standardError = handle
-        }
+        p.standardOutput = FileHandle.nullDevice
+        p.standardError = FileHandle.nullDevice
         p.terminationHandler = { _ in DispatchQueue.main.async { app.task = nil } }
         do {
             try p.run()
             task = p
         } catch {
-            NSLog("Waldo could not start a task: \(error)")
+            let alert = NSAlert()
+            alert.messageText = "Waldo could not start"
+            alert.informativeText = error.localizedDescription
+            alert.runModal()
         }
     }
 
     /// Stop ends the task at once: the agent and all it started, and Waldo
     /// on screen. From a pause it is one click.
     @objc func stopTask() {
-        waldo(["stop", "stopped from the menu bar"])
+        waldo(["stop"])
         watchSwitches()
     }
 
@@ -1357,6 +1320,7 @@ final class WaldoApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         let ended = endTask()
         body?.terminate()
+        try? FileManager.default.removeItem(at: appFile)
         // A pause was for that task, which is gone.
         if ended { try? FileManager.default.removeItem(atPath: pauseFile) }
         return .terminateNow
@@ -1371,7 +1335,7 @@ final class WaldoApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if let now = currentTask(), now.driver != nil {
             // Another app's AI is driving. Its processes are its own: Waldo
             // stops, and every tool call it makes after this is refused.
-            waldo(["stop", "Waldo.app quit"])
+            waldo(["stop"])
         } else if let now = currentTask() {
             if let g = now.group, g > 1 { groups.append(g) }
             // The session leads a group of its own, with its box in it.
@@ -1388,7 +1352,7 @@ final class WaldoApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         while anyLeft() && Date() < deadline { usleep(25_000) }
         for g in groups where killpg(g, 0) == 0 { killpg(g, SIGKILL) }
         for p in pids where alive(p) { kill(p, SIGKILL) }
-        try? FileManager.default.removeItem(at: state.appendingPathComponent("task.json"))
+        try? FileManager.default.removeItem(at: runDir.appendingPathComponent("task.json"))
         task = nil
         return true
     }
@@ -1399,7 +1363,7 @@ final class WaldoApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if stopped() || paused() {
             waldo(["play"])
         } else {
-            waldo(["pause", "paused from the menu bar"])
+            waldo(["pause"])
         }
         watchSwitches()
     }
@@ -1441,15 +1405,6 @@ final class WaldoApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
             alert.informativeText = "\(error.localizedDescription) You can add Waldo in System Settings, General, Login Items."
             NSApp.activate(ignoringOtherApps: true)
             alert.runModal()
-        }
-    }
-
-    @objc func showLog() {
-        let audit = state.appendingPathComponent("audit.jsonl")
-        if FileManager.default.fileExists(atPath: audit.path) {
-            NSWorkspace.shared.activateFileViewerSelecting([audit])
-        } else {
-            NSWorkspace.shared.open(state)
         }
     }
 

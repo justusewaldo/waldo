@@ -24,6 +24,7 @@ pub static CONNECTOR: Connector = Connector {
     prepare,
     build,
     read: |_, line| parse_line(line),
+    forgets: true,
 };
 
 /// Environment variables that would send a Claude Code run to a paid API
@@ -43,9 +44,9 @@ pub(crate) fn login(said: &str) -> Login {
 const TOO_OLD: &str = "This Claude Code is too old for Waldo. Open Terminal, type claude update, press Return, and ask again.";
 
 /// Claude Code says "Please run /login", which means nothing in Waldo's box.
-/// One from before `--tools` stops at the flag, and nothing runs.
+/// One from before a flag Waldo needs stops at it, and nothing runs.
 fn trouble(said: &str) -> Option<&'static str> {
-    if said.contains("unknown option '--tools'") {
+    if ["--tools", "--no-session-persistence"].iter().any(|f| said.contains(&format!("unknown option '{f}'"))) {
         return Some(TOO_OLD);
     }
     said.to_lowercase().contains("run /login").then_some(CONNECTOR.signed_out)
@@ -75,9 +76,9 @@ fn build(cmd: &mut Command, turn: &Turn) {
     cmd.args(["--tools", ""]);
     cmd.args(["--disallowedTools", "Bash"]);
     cmd.args(["--append-system-prompt", PROMPT]);
-    if let Some(id) = task.resume {
-        cmd.args(["--resume", id]);
-    }
+    // It keeps no transcript of the run and no screenshot. So there is no
+    // session to resume, and Waldo hands over the earlier words himself.
+    cmd.arg("--no-session-persistence");
     if let Some(model) = task.model {
         cmd.args(["--model", model]);
     }
@@ -139,8 +140,10 @@ pub fn parse_line(line: &str) -> Vec<Ev> {
         }
         "user" => {
             for item in content() {
-                if item["type"] == "tool_result" && item["is_error"] == true {
-                    out.push(Ev::ToolError(cut(&for_a_person(&result_text(&item)), 220)));
+                let said = result_text(&item);
+                let failed = said.strip_prefix(crate::tools::FAILED);
+                if item["type"] == "tool_result" && (item["is_error"] == true || failed.is_some()) {
+                    out.push(Ev::ToolError(cut(&for_a_person(failed.unwrap_or(&said)), 220)));
                 }
             }
         }
@@ -186,6 +189,22 @@ mod tests {
     }
 
     #[test]
+    fn a_run_leaves_no_session_to_resume() {
+        let server = Server { waldo: Path::new("/bin/waldo"), env: &[] };
+        let task = Task { text: "open Notes", resume: Some("abc"), model: None };
+        let cmd = CONNECTOR.run(Path::new("/bin/claude"), &Turn { task: &task, thinking: None, server: &server, dir: Path::new("/w") });
+        let args: Vec<String> = cmd.get_args().map(|a| a.to_string_lossy().to_string()).collect();
+        assert!(CONNECTOR.forgets && args.iter().any(|a| a == "--no-session-persistence") && !args.iter().any(|a| a == "--resume"));
+    }
+
+    /// Waldo's server words a failure this way for a run of his own.
+    #[test]
+    fn a_failure_told_in_words_still_reads_as_one() {
+        let line = json!({ "type": "user", "message": { "content": [{ "type": "tool_result", "content": [{ "type": "text", "text": format!("{}The user said no. Do not retry it.", crate::tools::FAILED) }] }] } });
+        assert_eq!(parse_line(&line.to_string()), vec![Ev::ToolError("You said no.".into())]);
+    }
+
+    #[test]
     fn a_task_is_not_an_option() {
         assert_eq!(args("open Notes")[1], "open Notes");
         for text in ["--dangerously-skip-permissions", "-c", " --help me"] {
@@ -199,12 +218,20 @@ mod tests {
         let server = Server { waldo: Path::new("/bin/waldo"), env: &[] };
         let dir = (CONNECTOR.prepare)(Path::new("/bin/claude"), &server).unwrap();
         assert!(dir.starts_with(crate::state::dir()) && dir.ends_with("work"), "{}", dir.display());
+        crate::connector::clear_run_folders();
+        assert!(!dir.exists(), "and it goes when the session ends");
+        (CONNECTOR.prepare)(Path::new("/bin/claude"), &server).unwrap();
+        std::fs::write(dir.join("report.csv"), "a").unwrap();
+        crate::connector::clear_run_folders();
+        assert!(dir.join("report.csv").exists(), "a file someone asked for stays");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// The line is as Claude Code prints it for a flag it does not know.
     #[test]
     fn an_old_one_says_to_update() {
         assert_eq!(trouble("The run failed: error: unknown option '--tools'"), Some(TOO_OLD));
+        assert_eq!(trouble("error: unknown option '--no-session-persistence'"), Some(TOO_OLD));
         assert_eq!(trouble("usage limit reached"), None);
     }
 }

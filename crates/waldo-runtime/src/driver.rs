@@ -2,14 +2,13 @@
 //! gets the same Waldo they get from his own box. He shows, the bar is up
 //! with Pause, Steer, and Stop, the input is held while he acts, and only
 //! one task runs at a time. The thread stays with the driver: no box, no
-//! answer card.
+//! answer card, and no entry in Waldo's history.
 //!
 //! MCP has no word for "the task is over", so a session starts with the
 //! driver's first tool call and ends after a quiet spell, a stop, or the
 //! driver going away.
 
 use crate::exec::Output;
-use crate::history::{self, Entry, Step};
 use crate::session::Session;
 use crate::{harness, overlay, state};
 use serde_json::Value;
@@ -31,12 +30,9 @@ Tell the user, and try again when that task is over.";
 
 struct Live {
     session: Session,
-    began: u64,
-    clock: Instant,
     last: Instant,
     busy: bool,
     stopped: bool,
-    steps: Vec<Step>,
 }
 
 struct Driver {
@@ -114,31 +110,22 @@ pub fn call_starts(tool: &str, args: &Value) -> Result<(), String> {
         // A note typed for a task that is over would land in the wrong one.
         let _ = state::take_steers();
         overlay::drive(&d.name);
-        let now = Instant::now();
-        d.live = Some(Live { session, began: state::unix_seconds(), clock: now, last: now, busy: false, stopped: false, steps: Vec::new() });
+        d.live = Some(Live { session, last: Instant::now(), busy: false, stopped: false });
     }
     let Some(live) = d.live.as_mut() else { return Ok(()) };
     live.busy = true;
-    let line = step_line(tool, args);
-    overlay::step("tool", &line);
-    keep(live, "tool", &line);
+    overlay::step("tool", &step_line(tool, args));
     Ok(())
 }
 
-/// One call as the trail and the history show it. Characters typed one key at a
+/// One call as the trail shows it. Characters typed one key at a
 /// time are counted, not named: together they can spell a password.
 fn step_line(tool: &str, args: &Value) -> String {
     let mut args = args.clone();
     if let Some(keys) = args.get_mut("keys") {
         *keys = state::quiet_keys(keys);
     }
-    harness::tool_line(&format!("mcp__waldo__{tool}"), &args)
-}
-
-fn keep(live: &mut Live, kind: &str, text: &str) {
-    if live.steps.len() < 400 {
-        live.steps.push(Step { kind: kind.into(), text: harness::cut(text, 400) });
-    }
+    harness::tool_line(&format!("mcp__waldo__{tool}"), &args).shown
 }
 
 /// A top-level call is over.
@@ -157,7 +144,6 @@ pub fn call_ends(out: &mut Output) {
     } else if out.is_error && out.text != PAUSED_HANDBACK {
         let said = harness::cut(&harness::for_a_person(&out.text), 220);
         overlay::step("error", &said);
-        keep(live, "error", &said);
     }
 }
 
@@ -174,26 +160,7 @@ fn finish(d: &mut Driver) {
     if !stopped {
         overlay::end();
     }
-    let steers: Vec<String> = state::steers_since(live.began).into_iter().map(|(_, t)| t).collect();
     let _ = state::take_steers();
-    let task = format!("{} drove Waldo", d.name);
-    let mut steps = live.steps;
-    steps.extend(steers.iter().map(|n| Step { kind: "steer".into(), text: n.clone() }));
-    let count = steps.iter().filter(|s| s.kind == "tool").count();
-    history::record(&Entry {
-        id: history::new_id(live.began, &task),
-        started: live.began,
-        ms: live.clock.elapsed().as_millis() as u64,
-        task,
-        agent: d.id.clone(),
-        via: d.name.clone(),
-        ok: !stopped,
-        stopped,
-        note: if stopped { "Stopped.".into() } else { format!("{count} steps. The thread is in {}.", d.name) },
-        steps,
-        steers,
-        ..Entry::default()
-    });
     // Dropping the session clears task.json and frees the lock.
     drop(live.session);
 }
@@ -204,7 +171,7 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn the_history_names_no_typed_character() {
+    fn the_trail_names_no_typed_character() {
         let line = step_line("key", &json!({ "keys": ["h", "u", "n", "tab"], "app": "Safari" }));
         assert_eq!(line, "key 3 characters, tab in Safari");
         assert_eq!(step_line("type", &json!({ "text": "hunter2" })), "type 7 characters");

@@ -657,7 +657,7 @@
     <div class="card-foot" id="cardFoot"></div>
   </div>
   <div class="answer" id="answer">
-    <div class="answer-head"><svg><use href="#glove"/></svg>Waldo<span id="answerVia"></span><button type="button" class="ans-act" id="ansSave" hidden>Save as workflow</button><button type="button" class="ans-act" id="ansExport" hidden>Transcript</button></div>
+    <div class="answer-head"><svg><use href="#glove"/></svg>Waldo<span id="answerVia"></span><button type="button" class="ans-act" id="ansSave" hidden>Save as workflow</button></div>
     <div class="answer-steps" id="answerSteps"></div>
     <div class="answer-text" id="answerText"></div>
     <div class="report" id="report"></div>
@@ -3796,8 +3796,7 @@ var WaldoMotion = (() => {
         list.appendChild(e);
       }
       for (const w of flows) {
-        const runs = w.runs ? (w.runs === 1 ? "1 run" : `${w.runs} runs`) : "never run";
-        list.appendChild(libRow("flow", w.name, `${w.task} · ${runs}`, [
+        list.appendChild(libRow("flow", w.name, w.task, [
           act2("Run", "go", () => submitTask(w.task)),
           act2("×", "x", () => post({ t: "library", do: "delete", name: w.name })),
         ], () => fillInput(w.task)));
@@ -3806,28 +3805,35 @@ var WaldoMotion = (() => {
       if (!hist.length) {
         const e = document.createElement("div");
         e.className = "lib-empty";
-        e.textContent = "No tasks yet. Every task you give Waldo lands here.";
+        e.textContent = library.keep === "off" ? "History is off." : "No conversations yet.";
         list.appendChild(e);
       }
       for (const h of hist) {
-        const how = h.stopped ? "stopped" : h.ok ? "" : "failed";
-        const bits = [ago(h.started), took(h.ms)];
-        if (h.steps) bits.push(h.steps === 1 ? "1 step" : `${h.steps} steps`);
-        if (h.steers) bits.push(h.steers === 1 ? "steered once" : `steered ${h.steers}x`);
-        if (h.via) bits.push(h.via);
-        if (how) bits.push(how);
+        const how = h.ended === "done" ? "" : h.ended === "stopped" ? "stopped" : "failed";
+        const bits = [ago(h.last), h.ai, h.tasks > 1 ? `${h.tasks} tasks` : "", how ? h.ended : ""].filter(Boolean);
         list.appendChild(libRow(how, h.task, bits.join(" · "), [
-          act2("Run", "go", () => submitTask(h.task)),
-          act2("Save", "", () => startSave(h.again || h.task, nameFrom(h.task))),
-          act2("Transcript", "", () => post({ t: "library", do: "export", id: h.id })),
-        ], () => fillInput(h.task)));
+          act2("Carry on", "go", () => post({ t: "library", do: "carry", id: h.id })),
+          act2("Save", "", () => startSave(h.task, nameFrom(h.task))),
+          act2("×", "x", () => post({ t: "library", do: "forget", id: h.id })),
+        ], () => post({ t: "library", do: "open", id: h.id })));
       }
+      const foot = document.createElement("div");
+      foot.className = "lib-acts";
+      for (const k of library.keeps || []) foot.append(act2(k.label, k.id === library.keep ? "go" : "", () => post({ t: "library", do: "keep", keep: k.id })));
+      if (hist.length) foot.append(act2("Clear all", "x", () => post({ t: "library", do: "clear" })));
+      list.appendChild(foot);
     }
     reportControl();
   }
 
   function libraryMsg(m) {
-    library = { history: Array.isArray(m.history) ? m.history : [], workflows: Array.isArray(m.workflows) ? m.workflows : [] };
+    library = { history: Array.isArray(m.history) ? m.history : [], workflows: Array.isArray(m.workflows) ? m.workflows : [], keep: m.keep, keeps: m.keeps };
+    if (m.open) {
+      $("answer").classList.add("on");
+      $("answerText").style.display = "";
+      $("answerText").textContent = m.open.turns.map((t) => [`You: ${t.asked}`, ...t.steers.map((n) => `You added: ${n}`), t.steps.join(", "), `Waldo: ${t.answer || t.ended}`].filter(Boolean).join("\n")).join("\n\n");
+    }
+    if (m.carry) { setLibraryOpen(false); askInput.placeholder = `Carry on: ${m.carry.task}`; askInput.focus(); }
     if (m.notice) notice(m.notice);
     renderLibrary();
     renderAnswerActs();
@@ -3836,9 +3842,7 @@ var WaldoMotion = (() => {
   /** The answer card offers the task it answers: save it, or keep a transcript. */
   let answerShown = false;
   function renderAnswerActs() {
-    const last = (library.history || [])[0];
-    $("ansSave").hidden = !(answerShown && last);
-    $("ansExport").hidden = !(answerShown && last);
+    $("ansSave").hidden = !(answerShown && runTask);
   }
 
   for (const b of document.querySelectorAll(".lib-tab")) {
@@ -3858,18 +3862,8 @@ var WaldoMotion = (() => {
   });
   $("ansSave").addEventListener("click", (e) => {
     e.preventDefault();
-    const last = (library.history || [])[0];
-    if (last) startSave(last.again || last.task, nameFrom(last.task));
+    if (runTask) startSave(runTask, nameFrom(runTask));
   });
-  $("ansExport").addEventListener("click", (e) => {
-    e.preventDefault();
-    const last = (library.history || [])[0];
-    if (last) {
-      if (!libOpen) setLibraryOpen(true, "history");
-      post({ t: "library", do: "export", id: last.id });
-    }
-  });
-
   // ---- ask: the persistent bar in input mode, with the answer above it ----
 
   const askInput = document.getElementById("askInput");
@@ -4197,9 +4191,8 @@ var WaldoMotion = (() => {
       } else if (k === "s") {
         e.preventDefault();
         const typed = askInput.value.trim();
-        const last = (library.history || [])[0];
         if (typed) startSave(typed);
-        else if (answerShown && last) startSave(last.again || last.task, nameFrom(last.task));
+        else if (answerShown && runTask) startSave(runTask, nameFrom(runTask));
       }
     }
   });

@@ -836,7 +836,6 @@ pub fn set_key(agent: Agent, key: &str) -> Result<(), String> {
     let mut map = load_json_map(&path);
     map.insert(agent.id().to_string(), json!(clean));
     save_json_map(&path, &map, true)?;
-    crate::state::audit(json!({ "event": "key_set", "agent": agent.id() }));
     Ok(())
 }
 
@@ -847,7 +846,6 @@ pub fn clear_key(agent: Agent) -> Result<bool, String> {
     let existed = map.remove(agent.id()).is_some();
     if existed {
         save_json_map(&path, &map, true)?;
-        crate::state::audit(json!({ "event": "key_cleared", "agent": agent.id() }));
     }
     Ok(existed)
 }
@@ -1220,8 +1218,9 @@ mod tests {
             assert!(said.contains("made...6789"), "{said}");
             assert!(!said.contains(made_up), "{said}");
         }
-        let log = std::fs::read_to_string(crate::state::audit_path()).unwrap_or_default();
-        assert!(log.contains("key_set") && !log.contains("0123456789"), "{log}");
+        for e in std::fs::read_dir(&home).unwrap().flatten().filter(|e| e.path() != keys_file()) {
+            assert!(!std::fs::read_to_string(e.path()).unwrap_or_default().contains("0123456789"), "{:?}", e.path());
+        }
         assert_eq!(say(&["gemini", "--clear"]).unwrap(), "Removed the saved Gemini key.");
         assert!(stored_key(Agent::Gemini).is_none());
         let _ = std::fs::remove_dir_all(&home);

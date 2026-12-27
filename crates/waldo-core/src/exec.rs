@@ -116,12 +116,6 @@ struct Focus {
 }
 
 impl Focus {
-    /// Text that goes here may be a password: a password field, or a terminal,
-    /// where one is typed after a prompt that Waldo cannot read.
-    fn secret(&self) -> bool {
-        self.short == "securefield" || self.terminal
-    }
-
     /// The same element, or neither can be told.
     fn same(&self, other: &Focus) -> bool {
         match (&self.el, &other.el) {
@@ -238,7 +232,6 @@ pub struct Executor {
     windows: HashMap<(Gate, String), Instant>,
     gate_timeout: Duration,
     max_edge: f64,
-    hide_text: bool,
     aimed: bool,
     /// The last act through the gate waited for the person.
     asked: bool,
@@ -360,10 +353,9 @@ impl Executor {
             windows: HashMap::new(),
             gate_timeout: Duration::from_secs(gate_secs),
             max_edge,
-            hide_text: false,
             aimed: false,
             asked: false,
-            exhaust: Exhaust::load(),
+            exhaust: Exhaust::default(),
             domains: HashMap::new(),
             hooks,
         }
@@ -379,10 +371,8 @@ impl Executor {
         may_act(self.hooks.as_mut(), done)
     }
 
-    /// Runs one tool and writes one line to the audit log.
+    /// Runs one tool. What it saw and did goes back to the caller, and nowhere else.
     pub fn call(&mut self, tool: &str, args: &Value) -> Output {
-        let started = Instant::now();
-        self.hide_text = false;
         self.aimed = false;
         self.hooks.on_call_start(tool, args);
         let result = self.dispatch(tool, args);
@@ -390,16 +380,7 @@ impl Executor {
             Ok(o) => o,
             Err(e) => Output { text: e, image: None, is_error: true },
         };
-        let elapsed_ms = started.elapsed().as_millis() as u64;
-        self.hooks.on_call_end(tool, args, &mut out, elapsed_ms, self.hide_text, self.aimed);
-        state::audit(json!({
-            "event": "tool",
-            "tool": tool,
-            "args": state::for_the_log(args),
-            "ok": !out.is_error,
-            "result": out.text.chars().take(240).collect::<String>(),
-            "ms": elapsed_ms,
-        }));
+        self.hooks.on_call_end(tool, args, &mut out, self.aimed);
         out
     }
 
@@ -455,11 +436,11 @@ impl Executor {
         unlocked(screen::locked())?;
         let (cx, cy) = input::cursor();
         if state::zone_on(Zone::Corner) && (0.0..=3.0).contains(&cx) && (0.0..=3.0).contains(&cy) {
-            state::stop("the pointer is in the top-left corner");
+            state::stop();
             return Err(STOPPED.into());
         }
         if state::zone_on(Zone::Edge) && in_right_edge(cx, cy) {
-            state::stop("the pointer is at the right edge");
+            state::stop();
             return Err(STOPPED.into());
         }
         Ok(())
@@ -742,7 +723,7 @@ impl Executor {
 
     /// Stops for the person when a hard stop applies. `what` is one plain
     /// sentence that says what is about to happen. In bypass permissions mode
-    /// the gate still logs the hit and lets the act through without asking.
+    /// the act goes through without asking.
     fn pass_gate(&mut self, act: &Act, what: &str) -> Result<Ticket, String> {
         self.pass_gate_showing(act, what, "")
     }
@@ -761,7 +742,7 @@ impl Executor {
         Ok(t)
     }
 
-    /// `shown` is the text for a terminal. The person sees it. No file keeps it.
+    /// `shown` is the text for a terminal, for the person to read.
     fn pass_gate_showing(&mut self, act: &Act, what: &str, shown: &str) -> Result<Ticket, String> {
         self.asked = false;
         let asked = &mut self.asked;
@@ -773,14 +754,6 @@ impl Executor {
         let bypass = state::bypassed();
         gate::admit(policy, act, |hit| {
             if bypass {
-                state::audit(json!({
-                    "event": "gate",
-                    "gate": hit.gate.id(),
-                    "summary": what,
-                    "place": hit.place,
-                    "why": hit.why,
-                    "answer": "bypass",
-                }));
                 return Ok(());
             }
             let now = Instant::now();
@@ -789,7 +762,6 @@ impl Executor {
             let given = passes.get(&hit.gate).is_some_and(|(until, at)| now < *until && at.contains(&here));
             if given && !matches!(hit.rule, Rule::Terminal | Rule::Open) {
                 passes.remove(&hit.gate);
-                state::audit(json!({ "event": "gate", "gate": hit.gate.id(), "answer": "confirmed earlier", "summary": what }));
                 return Ok(());
             }
             if let Some(place) = &hit.place {
@@ -953,7 +925,7 @@ impl Executor {
                 rect,
                 disp.native,
                 self.max_edge,
-                &state::tmp_dir(),
+                &state::run_dir(),
                 self.hooks.as_mut(),
             )?;
             return Ok(Output {
@@ -1103,7 +1075,7 @@ impl Executor {
                 &disp,
                 view.img_w,
                 view.img_h,
-                &state::tmp_dir(),
+                &state::run_dir(),
                 self.hooks.as_mut(),
             ) {
                 Ok(jpeg) => image = Some(jpeg),
@@ -1547,8 +1519,7 @@ impl Executor {
             let mut act = self.act_on("type", &app, el);
             act.focus_role = short.clone();
             act.focus_terminal = says_terminal(&app, el, label);
-            self.hide_text |= short == "securefield" || act.focus_terminal;
-            let what = Self::describe_target(short, label);
+                let what = Self::describe_target(short, label);
             let t = self.pass_gate_showing(&act, &format!("Set the text of {what} ({chars} characters)."), &legible(&text))?;
             self.aim(
                 ActionHint::new(ActionKind::Type, format!("Typing into {what}"))
@@ -1653,7 +1624,6 @@ impl Executor {
 
         let focus = focus_in(&front);
         let focused = focus.el.clone();
-        self.hide_text |= focus.secret();
         let field = focus.name();
         let had = focused.as_ref().and_then(|f| f.text("AXValue")).map(|v| v.chars().count());
         let act = self.keyed("type", &front, &focus)?;
@@ -1801,7 +1771,7 @@ impl Executor {
 
     /// A tab, a Return, or the page itself can move the focus while Waldo types.
     /// The gate looks again at where the next piece goes, so a password field
-    /// reached half way asks, and what goes into it is hidden.
+    /// reached half way asks.
     fn follow_focus(&mut self, run: &mut Typing, piece: &str) -> Result<(), String> {
         let now = focus_in(&run.front);
         if !now.same(&run.at) {
@@ -1814,7 +1784,6 @@ impl Executor {
             }
             run.at = now;
         }
-        self.hide_text |= run.at.secret();
         Ok(())
     }
 
@@ -1896,7 +1865,6 @@ impl Executor {
             for chord in &chords {
                 // Read for each key: the one before may have moved the page.
                 let focus = focus_in(&front);
-                self.hide_text |= focus.secret() && gate::enters_text(&chord.name);
                 let act = self.chord_act(&front, &focus, &chord.name)?;
                 let what = match self.hit(&act).map(|h| h.rule) {
                     Some(Rule::Password | Rule::Terminal) if names.len() * repeat > 1 => format!("Press {} keys, one after the other.", names.len() * repeat),
@@ -2225,12 +2193,6 @@ impl Executor {
             .ok_or("gate is required: money, sending, passwords, or destructive")?;
         let summary = s(args, "summary").ok_or("summary is required: one plain sentence on what you will do")?;
         if state::bypassed() {
-            state::audit(json!({
-                "event": "gate",
-                "gate": gate.id(),
-                "summary": ax::clean(summary, 500),
-                "answer": "bypass",
-            }));
             return done("Bypass permissions mode is on. Approved without asking.");
         }
         if gate::pending() {
@@ -2568,23 +2530,13 @@ impl Executor {
                 last_app = Some(a.to_string());
             }
 
-            let step_t0 = Instant::now();
             let mut res = self.dispatch_primitive(tool, step_args);
             if res.as_ref().is_err_and(|e| lines.last().is_some_and(|l| already_changed(l, tool, step_args, e))) {
                 res = done(format!("No further change. The window had already changed in step {idx}."));
             }
-            let step_ms = step_t0.elapsed().as_millis() as u64;
             match res {
                 Ok(out) => {
                     if *expect_change && out.text.contains("No change was seen") {
-                        state::audit(json!({
-                            "event": "run_step",
-                            "step": step_num,
-                            "tool": tool,
-                            "ok": false,
-                            "ms": step_ms,
-                            "result": "expect_change failed",
-                        }));
                         lines.push(format!(
                             "{step_num}. [failed] {tool}: expected a visible change, but none was seen. {}",
                             out.text.trim_end()
@@ -2597,14 +2549,6 @@ impl Executor {
                             last_app.as_deref(),
                         );
                     }
-                    state::audit(json!({
-                        "event": "run_step",
-                        "step": step_num,
-                        "tool": tool,
-                        "ok": !out.is_error,
-                        "ms": step_ms,
-                        "result": out.text.chars().take(160).collect::<String>(),
-                    }));
                     if out.is_error {
                         lines.push(format!("{step_num}. [failed] {tool}: {}", out.text.trim_end()));
                         return self.finish_chain_error(
@@ -2621,14 +2565,6 @@ impl Executor {
                     lines.push(format!("{step_num}. [ok] {tool}: {}", out.text.trim_end()));
                 }
                 Err(e) => {
-                    state::audit(json!({
-                        "event": "run_step",
-                        "step": step_num,
-                        "tool": tool,
-                        "ok": false,
-                        "ms": step_ms,
-                        "result": e.chars().take(160).collect::<String>(),
-                    }));
                     lines.push(format!("{step_num}. [failed] {tool}: {e}"));
                     return self.finish_chain_error(
                         lines,
@@ -2794,8 +2730,6 @@ mod chain_and_hooks_tests {
             tool: &str,
             _args: &Value,
             out: &mut Output,
-            _elapsed_ms: u64,
-            _hide_text: bool,
             _aimed: bool,
         ) {
             self.log.lock().unwrap().ends.push((tool.to_string(), out.is_error));
@@ -2992,7 +2926,7 @@ mod last_look_tests {
         state::resume();
         assert_eq!(may_act(&mut NoopHooks, "0 clicks"), Ok(()));
         assert_eq!(may_act(&mut Paused, "one press"), Err("paused after one press".into()));
-        state::stop("a test");
+        state::stop();
         for why in [may_act(&mut NoopHooks, "one press"), may_act(&mut Paused, "one press")] {
             assert!(why.unwrap_err().starts_with("Stopped by the user after one press. The rest was not done."));
         }

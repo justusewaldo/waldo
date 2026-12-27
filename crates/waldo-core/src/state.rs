@@ -1,8 +1,9 @@
-//! Files that outlive one process: the stop switch, the bypass permissions
-//! switch, and the audit log.
+//! Files that outlive one process: the switches. A switch is an empty file. It
+//! says that it is on, and not when, why, or by whom.
 //!
 //! Everything lives in `~/Library/Application Support/Waldo`. Set
-//! `WALDO_HOME` to move it, which the tests do.
+//! `WALDO_HOME` to move it, which the tests do. Files a task needs while it
+//! runs are in `run`, inside it. See [`run_dir`].
 
 use serde_json::{json, Value};
 use std::fs;
@@ -10,6 +11,11 @@ use std::io::Write;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
+
+extern "C" {
+    fn kill(pid: i32, sig: i32) -> i32;
+}
+const EPERM: i32 = 1;
 
 pub fn dir() -> PathBuf {
     let base = match std::env::var_os("WALDO_HOME") {
@@ -26,18 +32,48 @@ pub fn dir() -> PathBuf {
             }
         }
     };
-    if !base.exists() {
-        let _ = fs::DirBuilder::new().recursive(true).mode(0o700).create(&base);
-    }
+    make_private_dir(&base);
     base
 }
 
-pub fn tmp_dir() -> PathBuf {
-    let d = dir().join("tmp");
+/// Makes a folder that only this user can open, if it is not there.
+pub fn make_private_dir(d: &Path) {
     if !d.exists() {
-        let _ = fs::DirBuilder::new().recursive(true).mode(0o700).create(&d);
+        let _ = fs::DirBuilder::new().recursive(true).mode(0o700).create(d);
     }
+}
+
+/// Where the files of a running task go: sockets, a screenshot on its way, and
+/// what the overlay reads. Each name has the process that made it, as in
+/// `shot-4242-0-out.jpg`. That process removes its files. [`sweep`] removes what
+/// a crash left.
+pub fn run_dir() -> PathBuf {
+    let d = dir().join("run");
+    make_private_dir(&d);
     d
+}
+
+/// True while a process with this id exists.
+pub fn alive(pid: i32) -> bool {
+    if pid <= 0 {
+        return false;
+    }
+    let there = unsafe { kill(pid, 0) } == 0;
+    there || std::io::Error::last_os_error().raw_os_error() == Some(EPERM)
+}
+
+/// The process a file in the run folder belongs to, from its name.
+fn owner_of(name: &str) -> Option<i32> {
+    name.split_once('-')?.1.split(['-', '.']).next()?.parse().ok()
+}
+
+/// Removes the files of processes that are gone. Every start of Waldo runs it.
+pub fn sweep() {
+    for e in fs::read_dir(run_dir()).into_iter().flatten().flatten() {
+        if owner_of(&e.file_name().to_string_lossy()).is_some_and(|pid| !alive(pid)) {
+            let _ = fs::remove_file(e.path());
+        }
+    }
 }
 
 fn stop_file() -> PathBuf {
@@ -50,29 +86,18 @@ pub fn stopped() -> bool {
     stop_file().exists()
 }
 
-pub fn stop_reason() -> String {
-    fs::read_to_string(stop_file()).unwrap_or_default().trim().to_string()
+/// Turns a switch on: an empty file. One from an older version is left as it is.
+pub fn throw(file: &Path) {
+    let _ = fs::OpenOptions::new().create_new(true).write(true).mode(0o600).open(file);
 }
 
-/// Writes a switch in one rename, so a reader sees all of it or none of it.
-fn throw(file: &Path, reason: &str) {
-    let tmp = file.with_extension("writing");
-    if fs::write(&tmp, format!("{} {}\n", now(), reason)).is_ok() {
-        let _ = fs::rename(&tmp, file);
-    }
-}
-
-pub fn stop(reason: &str) {
-    throw(&stop_file(), reason);
-    audit(json!({ "event": "stop", "reason": reason }));
+pub fn stop() {
+    throw(&stop_file());
 }
 
 pub fn resume() -> bool {
     let was = stopped();
     let _ = fs::remove_file(stop_file());
-    if was {
-        audit(json!({ "event": "resume" }));
-    }
     was
 }
 
@@ -81,8 +106,7 @@ fn bypass_file() -> PathBuf {
 }
 
 /// True when bypass permissions mode is on, from `WALDO_BYPASS` in the
-/// environment or from `waldo bypass on`. Hard stops are logged and allowed
-/// without asking.
+/// environment or from `waldo bypass on`. Hard stops are allowed without asking.
 pub fn bypassed() -> bool {
     bypassed_with(|k| std::env::var(k).ok(), bypass_file().exists())
 }
@@ -100,33 +124,21 @@ pub fn bypassed_with(env: impl Fn(&str) -> Option<String>, file_exists: bool) ->
     file_exists
 }
 
-pub fn bypass_reason() -> String {
-    if let Some(v) = std::env::var("WALDO_BYPASS").ok().filter(|v| !v.trim().is_empty()) {
-        let low = v.trim().to_lowercase();
-        if matches!(low.as_str(), "1" | "on" | "true" | "yes") {
-            return "WALDO_BYPASS".into();
-        }
-    }
-    fs::read_to_string(bypass_file()).unwrap_or_default().trim().to_string()
-}
-
 /// Turns bypass permissions mode on or off across sessions. Returns true if
 /// the switch changed.
-pub fn set_bypass(on: bool, reason: &str) -> bool {
-    let was = bypass_file().exists();
+pub fn set_bypass(on: bool) -> bool {
+    set_switch(&bypass_file(), on)
+}
+
+/// Puts a switch where it should be. Returns true if it changed.
+pub fn set_switch(file: &Path, on: bool) -> bool {
+    let was = file.exists();
     if on {
-        throw(&bypass_file(), reason);
-        if !was {
-            audit(json!({ "event": "bypass", "state": "on", "reason": reason }));
-        }
-        !was
+        throw(file);
     } else {
-        let _ = fs::remove_file(bypass_file());
-        if was {
-            audit(json!({ "event": "bypass", "state": "off", "reason": reason }));
-        }
-        was
+        let _ = fs::remove_file(file);
     }
+    was != on
 }
 
 /// A pointer stop zone, switched on or off across sessions. Both start off,
@@ -178,22 +190,8 @@ pub fn zone_on(zone: Zone) -> bool {
 }
 
 /// Turns a stop zone on or off across sessions. Returns true if it changed.
-pub fn set_zone(zone: Zone, on: bool, reason: &str) -> bool {
-    let was = zone_on(zone);
-    if on {
-        throw(&zone.switch(), reason);
-    } else {
-        let _ = fs::remove_file(zone.switch());
-    }
-    if was != on {
-        audit(json!({
-            "event": "stop-zone",
-            "zone": zone.id(),
-            "state": if on { "on" } else { "off" },
-            "reason": reason
-        }));
-    }
-    was != on
+pub fn set_zone(zone: Zone, on: bool) -> bool {
+    set_switch(&zone.switch(), on)
 }
 
 /// True for a key press that puts a character in: a letter, a space, a symbol.
@@ -201,7 +199,7 @@ fn is_character(chord: &str) -> bool {
     crate::rules::chord_name(chord).is_some_and(|c| crate::rules::enters_text(&c) && !c.contains("cmd+") && !c.contains("ctrl+"))
 }
 
-/// A list of keys with the characters left out, for a person or a file:
+/// A list of keys with the characters left out, for the trail on screen:
 /// `["cmd+a", "s", "e", "tab"]` is `["cmd+a", "2 characters", "tab"]`. A
 /// password can be typed one key at a time.
 pub fn quiet_keys(keys: &Value) -> Value {
@@ -227,31 +225,6 @@ pub fn quiet_keys(keys: &Value) -> Value {
     json!(out)
 }
 
-/// A tool's arguments as the log keeps them. Any typed text may be a password,
-/// and Waldo cannot always tell, so none is kept: only how long it was. This
-/// holds at any depth, so the steps of a `run` are covered too.
-pub fn for_the_log(args: &Value) -> Value {
-    match args {
-        Value::Object(map) => map
-            .iter()
-            .map(|(k, v)| {
-                let v = match (k.as_str(), v) {
-                    ("text", Value::String(t)) => json!({ "chars": t.chars().count() }),
-                    ("keys", _) => quiet_keys(v),
-                    _ => for_the_log(v),
-                };
-                (k.clone(), v)
-            })
-            .collect(),
-        Value::Array(items) => items.iter().map(for_the_log).collect(),
-        other => other.clone(),
-    }
-}
-
-pub fn audit_path() -> PathBuf {
-    dir().join("audit.jsonl")
-}
-
 /// Writes a whole file that only this user can read.
 pub fn write_private(path: &Path, body: &[u8]) -> std::io::Result<()> {
     use std::os::unix::fs::PermissionsExt;
@@ -261,28 +234,11 @@ pub fn write_private(path: &Path, body: &[u8]) -> std::io::Result<()> {
     f.write_all(body)
 }
 
-/// Appends one line to the audit log. Never fails the caller.
-pub fn audit(mut entry: Value) {
-    if let Some(map) = entry.as_object_mut() {
-        map.insert("ts".into(), json!(now()));
-        map.insert("pid".into(), json!(std::process::id()));
-    }
-    let opened =
-        fs::OpenOptions::new().create(true).append(true).mode(0o600).open(audit_path());
-    if let Ok(mut f) = opened {
-        let _ = writeln!(f, "{entry}");
-    }
-}
-
 pub fn unix_seconds() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
 }
 
 /// UTC time as `2026-10-12T05:52:24Z`.
-pub fn now() -> String {
-    format_utc(unix_seconds())
-}
-
 pub fn format_utc(secs: u64) -> String {
     let days = (secs / 86400) as i64;
     let rem = secs % 86400;
@@ -313,24 +269,24 @@ mod tests {
         std::env::set_var("WALDO_HOME", &home);
         resume();
         assert!(!stopped());
-        stop("a test");
+        stop();
         assert!(stopped());
         assert!(resume());
         assert!(!stopped());
         assert!(!bypassed());
-        assert!(set_bypass(true, "a test"));
+        assert!(set_bypass(true));
         assert!(bypassed());
         assert!(!bypassed_with(|_| Some("off".into()), true));
         assert!(bypassed_with(|_| Some("1".into()), false));
-        assert!(set_bypass(false, "a test"));
+        assert!(set_bypass(false));
         assert!(!bypassed());
         for (zone, other, file) in [(Zone::Corner, Zone::Edge, "CORNER_ON"), (Zone::Edge, Zone::Corner, "EDGE_ON")] {
             assert!(!zone_on(zone), "{zone:?} starts off");
-            assert!(!set_zone(zone, false, "a test"));
-            assert!(set_zone(zone, true, "a test"));
+            assert!(!set_zone(zone, false));
+            assert!(set_zone(zone, true));
             assert!(home.join(file).is_file());
             assert!(zone_on(zone) && !zone_on(other), "{zone:?} goes on alone");
-            assert!(set_zone(zone, false, "a test"));
+            assert!(set_zone(zone, false));
             assert!(!zone_on(zone));
         }
         assert_eq!(Zone::parse("top-left"), Some(Zone::Corner));
@@ -340,26 +296,41 @@ mod tests {
     }
 
     #[test]
-    fn no_typed_text_reaches_the_log_at_any_depth() {
-        let secret = "hunter2-secret";
-        let spelled: Vec<String> = "hunter2".chars().map(|c| c.to_string()).collect();
-        let args = json!({
-            "text": secret,
-            "keys": "h",
-            "steps": [
-                { "tool": "type", "args": { "label": "Password", "text": secret, "enter": true } },
-                { "tool": "key", "args": { "keys": spelled } },
-                { "tool": "key", "args": { "keys": ["cmd+a", "shift+h", "u", "tab", "space", "cmd+v"] } },
-                { "deeper": [{ "text": secret }] },
-            ],
-        });
-        let kept = for_the_log(&args);
-        assert!(!kept.to_string().contains("hunter"), "{kept}");
-        assert_eq!(kept["text"], json!({ "chars": 14 }));
-        assert_eq!(kept["steps"][0]["args"]["label"], "Password", "the rest of the call is kept");
-        assert_eq!(kept["steps"][1]["args"]["keys"], json!(["7 characters"]));
-        assert_eq!(kept["steps"][2]["args"]["keys"], json!(["cmd+a", "2 characters", "tab", "1 character", "cmd+v"]));
-        assert_eq!(kept["keys"], "1 character");
+    fn a_switch_is_an_empty_file() {
+        let _turn = TEST_HOME.lock().unwrap_or_else(|e| e.into_inner());
+        let home = std::env::temp_dir().join(format!("waldo-core-switch-{}", std::process::id()));
+        std::env::set_var("WALDO_HOME", &home);
+        stop();
+        set_bypass(true);
+        set_zone(Zone::Corner, true);
+        for name in ["STOP", "BYPASS", "CORNER_ON"] {
+            assert_eq!(fs::read(home.join(name)).unwrap(), b"", "{name} says nothing but that it is on");
+        }
+        assert_eq!(fs::read_dir(&home).unwrap().count(), 3, "and nothing else is written");
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn what_a_crash_left_goes_at_the_next_start() {
+        let _turn = TEST_HOME.lock().unwrap_or_else(|e| e.into_inner());
+        let home = std::env::temp_dir().join(format!("waldo-core-sweep-{}", std::process::id()));
+        std::env::set_var("WALDO_HOME", &home);
+        let mine = format!("shot-{}-0-out.jpg", std::process::id());
+        for name in ["shot-999999-0-raw.jpg", "say-999999.json", "ov-999999.sock", "task-999999.writing", &mine] {
+            fs::write(run_dir().join(name), "x").unwrap();
+        }
+        sweep();
+        let left: Vec<String> = fs::read_dir(run_dir()).unwrap().flatten().map(|e| e.file_name().to_string_lossy().to_string()).collect();
+        assert_eq!(left, [mine], "only what a live process still needs");
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn keys_pressed_one_at_a_time_are_counted_not_named() {
+        let quiet = |v: Value| quiet_keys(&v);
+        assert_eq!(quiet(json!(["h", "u", "n", "t", "e", "r", "2"])), json!(["7 characters"]));
+        assert_eq!(quiet(json!(["cmd+a", "shift+h", "u", "tab", "space", "cmd+v"])), json!(["cmd+a", "2 characters", "tab", "1 character", "cmd+v"]));
+        assert_eq!(quiet(json!("h")), "1 character");
     }
 
     #[test]

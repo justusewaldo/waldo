@@ -24,7 +24,6 @@ fn the_server_outlives_its_helper() {
     let mut child = Command::new(&server)
         .env("WALDO_HOME", dir.join("home"))
         .env("WALDO_MCP", "direct")
-        .env("WALDO_TRACE", "off")
         .env_remove("WALDO_OVERLAY")
         .env_remove("WALDO_OVERLAY_SOCK")
         .env_remove("WALDO_OWNER")

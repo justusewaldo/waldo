@@ -792,8 +792,8 @@ pub enum Ev {
     Session(String),
     /// The agent's own words.
     Say(String),
-    /// A tool call, as one short line.
-    Tool(String),
+    /// A tool call.
+    Tool(Line),
     /// A tool said no or failed, in words for a person.
     ToolError(String),
     /// An agreed job is over: its checks, with proof. See [`crate::job`].
@@ -811,8 +811,99 @@ pub fn cut(s: &str, max: usize) -> String {
     }
 }
 
+/// What kind of act a step was, and the app it named. It has no place for a
+/// label, typed text, a web address, or a window title, so the history cannot
+/// hold one.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Did {
+    /// The words with an app after them, such as "clicked in".
+    with: &'static str,
+    /// The words with no app, such as "clicked".
+    alone: &'static str,
+    app: Option<String>,
+}
+
+impl Did {
+    const OTHER: Did = Did { with: "", alone: "used a tool of its own", app: None };
+
+    fn of(name: &str, input: &Value) -> Did {
+        let Some(verb) = name.strip_prefix("mcp__waldo__") else { return Did::OTHER };
+        let (with, alone) = match (verb, input["action"].as_str().unwrap_or("").trim()) {
+            ("see", _) => ("looked at", "looked at the screen"),
+            ("click", _) => ("clicked in", "clicked"),
+            ("type", _) => ("typed in", "typed"),
+            ("key", _) => ("pressed keys in", "pressed keys"),
+            ("scroll", _) => ("scrolled in", "scrolled"),
+            ("drag", _) => ("dragged in", "dragged"),
+            ("app", "open") => ("opened", "opened something"),
+            ("app", "activate") => ("switched to", "switched apps"),
+            ("app", "hide") => ("hid", "hid an app"),
+            ("app", "quit") => ("quit", "quit an app"),
+            ("app", _) => ("", "listed the open apps"),
+            ("wait", _) => ("waited for", "waited"),
+            ("run", _) => ("did several steps in", "did several steps"),
+            ("confirm", _) => ("", "asked you first"),
+            _ => return Did::OTHER,
+        };
+        let key = if verb == "app" { "name" } else { "app" };
+        let app = input[key].as_str().filter(|_| !with.is_empty()).and_then(real_app);
+        Did { with, alone, app }
+    }
+
+    /// The step in words, such as "clicked in Notes".
+    pub fn words(&self) -> String {
+        match &self.app {
+            Some(app) => format!("{} {app}", self.with),
+            None => self.alone.to_string(),
+        }
+    }
+}
+
+/// The name of an app that is on this Mac, as the Mac has it. The AI writes the
+/// name, and could write anything there, so a word that is no app is dropped.
+#[cfg(target_os = "macos")]
+fn real_app(asked: &str) -> Option<String> {
+    let asked = asked.trim().trim_end_matches(".app");
+    let same = |name: &str| name.eq_ignore_ascii_case(asked);
+    if let Some(a) = crate::apps::running().into_iter().find(|a| same(&a.name) || same(&a.bundle)) {
+        return Some(a.name);
+    }
+    let home = connector::home().join("Applications");
+    ["/Applications", "/System/Applications", "/System/Applications/Utilities"].iter().map(PathBuf::from).chain([home]).find_map(|folder| {
+        std::fs::read_dir(folder).ok()?.flatten().find_map(|e| {
+            let name = e.file_name().to_string_lossy().strip_suffix(".app")?.to_string();
+            same(&name).then_some(name)
+        })
+    })
+}
+
+/// Elsewhere Waldo has no list to check the name against, so none is kept.
+#[cfg(not(target_os = "macos"))]
+fn real_app(_: &str) -> Option<String> {
+    None
+}
+
+/// One tool call: how it reads on screen, and what the history may say of it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Line {
+    /// Such as `click "Equals" in Calculator`. For the screen and the terminal.
+    pub shown: String,
+    pub did: Did,
+}
+
+impl Line {
+    /// A step of the AI's own, in its own words.
+    pub fn own(shown: impl Into<String>) -> Line {
+        Line { shown: shown.into(), did: Did::OTHER }
+    }
+}
+
 /// One short line for a tool call, such as `click "Equals" in Calculator`.
-pub fn tool_line(name: &str, input: &Value) -> String {
+pub fn tool_line(name: &str, input: &Value) -> Line {
+    Line { shown: shown_line(name, input), did: Did::of(name, input) }
+}
+
+fn shown_line(name: &str, input: &Value) -> String {
     let s = |k: &str| input.get(k).and_then(Value::as_str).unwrap_or("");
     let in_app = if s("app").is_empty() { String::new() } else { format!(" in {}", s("app")) };
     let target = || -> String {
@@ -978,7 +1069,7 @@ impl Reader {
     }
 
     /// A tool call, counted as a step.
-    pub(crate) fn tool(&mut self, line: String) -> Ev {
+    pub(crate) fn tool(&mut self, line: Line) -> Ev {
         self.steps += 1;
         Ev::Tool(line)
     }
@@ -1123,29 +1214,49 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    /// A call of one of Waldo's tools, as a run's stream tells it.
+    fn step(tool: &str, args: Value) -> Ev {
+        Ev::Tool(tool_line(&format!("mcp__waldo__{tool}"), &args))
+    }
+
+    #[test]
+    fn a_step_for_the_history_has_its_kind_and_a_real_app_only() {
+        let did = |tool: &str, args: Value| tool_line(&format!("mcp__waldo__{tool}"), &args).did.words();
+        #[cfg(target_os = "macos")]
+        {
+            assert_eq!(did("click", json!({ "label": "Send in secret", "app": "calculator" })), "clicked in Calculator", "the Mac's own name for it");
+            assert_eq!(did("app", json!({ "action": "open", "name": "Calculator.app" })), "opened Calculator");
+        }
+        for not_an_app in ["https://example.com", "Q3 layoffs plan", "example.com", "../Calculator", ""] {
+            assert_eq!(did("click", json!({ "label": "x", "app": not_an_app })), "clicked", "{not_an_app}");
+        }
+        assert_eq!(did("app", json!({ "action": "open", "target": "/Users/me/tax.pdf" })), "opened something");
+        assert_eq!(tool_line("Bash", &json!({ "command": "cat secret" })).did.words(), "used a tool of its own");
+    }
+
     #[test]
     fn waldo_tools_read_as_plain_actions() {
-        assert_eq!(tool_line("mcp__waldo__click", &json!({"label":"Equals","app":"Calculator"})), "click \"Equals\" in Calculator");
-        assert_eq!(tool_line("mcp__waldo__click", &json!({"id":4})), "click element 4");
-        assert_eq!(tool_line("mcp__waldo__click", &json!({"x":10,"y":20})), "click at 10,20");
-        assert_eq!(tool_line("mcp__waldo__see", &json!({})), "see the front app");
-        assert_eq!(tool_line("mcp__waldo__see", &json!({"app":"Mail","filter":"send"})), "see Mail, filter \"send\"");
-        assert_eq!(tool_line("mcp__waldo__key", &json!({"keys":["cmd+a","delete"]})), "key cmd+a, delete");
-        assert_eq!(tool_line("mcp__waldo__app", &json!({"action":"open","name":"Notes"})), "app open Notes");
+        assert_eq!(tool_line("mcp__waldo__click", &json!({"label":"Equals","app":"Calculator"})).shown, "click \"Equals\" in Calculator");
+        assert_eq!(tool_line("mcp__waldo__click", &json!({"id":4})).shown, "click element 4");
+        assert_eq!(tool_line("mcp__waldo__click", &json!({"x":10,"y":20})).shown, "click at 10,20");
+        assert_eq!(tool_line("mcp__waldo__see", &json!({})).shown, "see the front app");
+        assert_eq!(tool_line("mcp__waldo__see", &json!({"app":"Mail","filter":"send"})).shown, "see Mail, filter \"send\"");
+        assert_eq!(tool_line("mcp__waldo__key", &json!({"keys":["cmd+a","delete"]})).shown, "key cmd+a, delete");
+        assert_eq!(tool_line("mcp__waldo__app", &json!({"action":"open","name":"Notes"})).shown, "app open Notes");
     }
 
     #[test]
     fn typed_text_is_counted_not_shown() {
-        let line = tool_line("mcp__waldo__type", &json!({"text":"hunter2","label":"Password"}));
+        let line = tool_line("mcp__waldo__type", &json!({"text":"hunter2","label":"Password"})).shown;
         assert_eq!(line, "type 7 characters into \"Password\"");
         assert!(!line.contains("hunter2"));
     }
 
     #[test]
     fn other_tools_stay_short() {
-        assert_eq!(tool_line("Bash", &json!({"command":"ls  -la\n/tmp"})), "$ ls -la /tmp");
-        assert_eq!(tool_line("Read", &json!({"file_path":"/a/b/c.rs"})), "read c.rs");
-        assert!(tool_line("Bash", &json!({"command":"x".repeat(500)})).chars().count() < 110);
+        assert_eq!(tool_line("Bash", &json!({"command":"ls  -la\n/tmp"})).shown, "$ ls -la /tmp");
+        assert_eq!(tool_line("Read", &json!({"file_path":"/a/b/c.rs"})).shown, "read c.rs");
+        assert!(tool_line("Bash", &json!({"command":"x".repeat(500)})).shown.chars().count() < 110);
     }
 
     #[test]
@@ -1154,7 +1265,7 @@ mod tests {
         assert_eq!(parse_line(init), vec![Ev::Session("abc".into())]);
 
         let turn = r#"{"type":"assistant","message":{"content":[{"type":"thinking","thinking":"hm"},{"type":"text","text":" On it. "},{"type":"tool_use","name":"mcp__waldo__see","input":{"app":"Calculator"}}]}}"#;
-        assert_eq!(parse_line(turn), vec![Ev::Say("On it.".into()), Ev::Tool("see Calculator".into())]);
+        assert_eq!(parse_line(turn), vec![Ev::Say("On it.".into()), step("see", json!({ "app": "Calculator" }))]);
 
         let bad = r#"{"type":"user","message":{"content":[{"type":"tool_result","is_error":true,"content":[{"type":"text","text":"The user said no. Nothing was done. Do not retry it and do not reach the same result another way."}]}]}}"#;
         assert_eq!(parse_line(bad), vec![Ev::ToolError("You said no. Nothing was done.".into())]);
@@ -1250,7 +1361,7 @@ mod tests {
         let cmd = command(Agent::Claude, Path::new("/bin/claude"), &task, &server, Path::new("/tmp"));
         let args = args(&cmd);
         assert_eq!(&args[..2], ["-p", "add 2 and 2"]);
-        for want in ["--strict-mcp-config", "--allowedTools", "mcp__waldo", "--resume", "abc", "stream-json"] {
+        for want in ["--strict-mcp-config", "--allowedTools", "mcp__waldo", "--no-session-persistence", "stream-json"] {
             assert!(args.iter().any(|a| a == want), "has {want}");
         }
         for key in ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"] {
@@ -1340,14 +1451,14 @@ mod tests {
         let task = Task { text: "--help me", resume: Some("t-9"), model: None };
         let cmd = command(Agent::Codex, Path::new("/bin/codex"), &task, &server, Path::new("/h"));
         let args = args(&cmd);
-        assert_eq!(&args[..3], ["exec", "--json", "--skip-git-repo-check"]);
+        assert_eq!(&args[..4], ["exec", "--json", "--skip-git-repo-check", "--ephemeral"]);
         let servers = args.iter().find(|a| a.starts_with("mcp_servers=")).expect("Waldo replaces the MCP servers");
         assert!(servers.contains(r#"command="/Applications/Waldo.app/Contents/Helpers/waldo""#));
         assert!(servers.contains(r#"default_tools_approval_mode="approve""#) && servers.contains("required=true"));
         assert!(servers.contains(r#""WALDO_SAY"="/tmp/say \"x\".json""#), "{servers}");
         assert!(args.iter().any(|a| a.starts_with("developer_instructions=\"You were started from Waldo")));
-        let tail: Vec<&str> = args[args.len() - 4..].iter().map(String::as_str).collect();
-        assert_eq!(tail, ["resume", "t-9", "--", "--help me"], "the task cannot be read as a flag");
+        let tail: Vec<&str> = args[args.len() - 2..].iter().map(String::as_str).collect();
+        assert_eq!(tail, ["--", "--help me"], "the task cannot be read as a flag");
         for key in ["OPENAI_API_KEY", "CODEX_API_KEY"] {
             assert!(dropped(&cmd).contains(&key.to_string()), "{key} is dropped");
         }
@@ -1527,8 +1638,8 @@ mod tests {
             vec![
                 Ev::Session("73fb".into()),
                 Ev::Say("Looking at the apps now.".into()),
-                Ev::Tool("app list".into()),
-                Ev::Tool("click \"Pay\"".into()),
+                step("app", json!({ "action": "list" })),
+                step("click", json!({ "label": "Pay" })),
                 Ev::ToolError("You said no. Nothing was done.".into()),
                 Ev::Say("There are 12 apps, Chrome in front.".into()),
                 Ev::Session("73fb".into()),
@@ -1572,10 +1683,10 @@ mod tests {
         assert_eq!(&evs[..6], &[
             Ev::Session("t-1".into()),
             Ev::Say("Opening Notes.".into()),
-            Ev::Tool("app open Notes".into()),
-            Ev::Tool("click \"Delete\"".into()),
+            step("app", json!({ "action": "open", "name": "Notes" })),
+            step("click", json!({ "label": "Delete" })),
             Ev::ToolError("You said no. Nothing was done.".into()),
-            Ev::Tool("$ bash -lc ls".into()),
+            Ev::Tool(Line::own("$ bash -lc ls")),
         ]);
         assert_eq!(evs[6], Ev::Say("Notes is open.".into()));
         assert!(matches!(&evs[7], Ev::Done { ok: true, note, answer } if note.ends_with("3 steps.") && answer == "Notes is open."));

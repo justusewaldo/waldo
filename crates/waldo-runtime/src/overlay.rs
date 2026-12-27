@@ -350,42 +350,18 @@ fn ensure(st: &mut State, wait_ready: bool) -> bool {
             st.helper = Some(h);
             true
         }
-        Err(e) => {
+        Err(_) => {
             st.failures += 1;
-            state::audit(json!({ "event": "overlay", "state": "could not start", "error": e }));
             false
         }
     }
 }
 
-fn read_helper_lines(reader: impl Read + Send + 'static, audit: bool) -> Receiver<String> {
+fn read_helper_lines(reader: impl Read + Send + 'static) -> Receiver<String> {
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
         for line in BufReader::new(reader).lines() {
             let Ok(line) = line else { break };
-            if audit {
-                // The helper throws the switches itself when the person presses esc,
-                // the bar's button, or the corner. These are the record of it. A
-                // switch thrown elsewhere was recorded where it was thrown.
-                if let Some(who) = line.strip_prefix("stopped ").filter(|w| *w != "elsewhere") {
-                    state::audit(json!({ "event": "stop", "reason": format!("the user stopped Waldo ({who})"), "by": "overlay" }));
-                } else if let Some(who) = line.strip_prefix("paused ").filter(|w| *w != "elsewhere") {
-                    state::audit(json!({ "event": "pause", "reason": format!("the user paused Waldo ({who})"), "by": "overlay" }));
-                } else if let Some(who) = line.strip_prefix("played ").filter(|w| *w != "elsewhere") {
-                    state::audit(json!({ "event": "resume", "reason": format!("the user pressed play ({who})"), "by": "overlay" }));
-                } else if let Some(who) = line.strip_prefix("bypassed on ").filter(|w| *w != "elsewhere") {
-                    state::audit(json!({ "event": "bypass", "state": "on", "reason": format!("the user turned bypass on ({who})"), "by": "overlay" }));
-                } else if let Some(who) = line.strip_prefix("bypassed off ").filter(|w| *w != "elsewhere") {
-                    state::audit(json!({ "event": "bypass", "state": "off", "reason": format!("the user turned bypass off ({who})"), "by": "overlay" }));
-                } else if line == "steered" {
-                    state::audit(json!({ "event": "steer", "by": "overlay" }));
-                } else if let Some(lock) = line.strip_prefix("ready ") {
-                    state::audit(json!({ "event": "overlay", "state": "ready", "detail": lock }));
-                } else if let Some(held) = line.strip_prefix("ended held=") {
-                    let held: u64 = held.trim().parse().unwrap_or(0);
-                    state::audit(json!({ "event": "overlay", "state": "let go", "held": held }));
-                }
-            }
             if tx.send(line).is_err() {
                 break;
             }
@@ -397,14 +373,14 @@ fn read_helper_lines(reader: impl Read + Send + 'static, audit: bool) -> Receive
 fn connect_socket(sock: &Path) -> Result<Helper, String> {
     let stream = UnixStream::connect(sock).map_err(|e| format!("{e}"))?;
     let reader = stream.try_clone().map_err(|e| format!("{e}"))?;
-    let rx = read_helper_lines(reader, false);
+    let rx = read_helper_lines(reader);
     Ok(Helper { child: None, stdin: Box::new(stream), lines: rx, ready: false, seq: 0 })
 }
 
 #[allow(clippy::disallowed_methods)] // the overlay is a separate helper process by design
 fn spawn(path: &Path, s: Settings) -> Result<Helper, String> {
     let mut cmd = Command::new(path);
-    cmd.arg("--home").arg(state::dir()).arg("--idle").arg(s.idle.to_string());
+    cmd.arg("--home").arg(state::dir()).arg("--session").arg(std::process::id().to_string()).arg("--idle").arg(s.idle.to_string());
     if !s.hold {
         cmd.arg("--no-lock");
     }
@@ -429,7 +405,7 @@ fn spawn(path: &Path, s: Settings) -> Result<Helper, String> {
         let _ = child.kill();
         return Err("no pipes to the helper".into());
     };
-    let rx = read_helper_lines(stdout, true);
+    let rx = read_helper_lines(stdout);
     Ok(Helper { child: Some(child), stdin: Box::new(stdin), lines: rx, ready: false, seq: 0 })
 }
 
@@ -599,9 +575,7 @@ fn shoot_as(shot: &Shot, lent: bool, usual: impl FnOnce() -> Result<(), String>)
         let answer = if h.send(&m) { h.wait_line(Duration::from_millis(3000), |l| l.starts_with(&prefix)) } else { Err(()) };
         match answer {
             Ok(Some(line)) if line.ends_with(" ok") => return Plan::Taken,
-            Ok(Some(line)) => state::audit(json!({ "event": "overlay", "state": "capture failed", "detail": line })),
-            Ok(None) => state::audit(json!({ "event": "overlay", "state": "capture timed out" })),
-            Err(()) => {}
+            _ => {}
         }
         let veiled = h.send(&json!({ "t": "veil", "on": true }))
             && matches!(h.wait_for(Duration::from_millis(400), |l| l == "veiled"), Ok(true));
@@ -732,23 +706,10 @@ fn ask_message(asking: &Asking) -> Value {
         "agent": active_agent,
         "providers": crate::harness::picker_catalog(),
         "bypass": state::bypassed(),
-        "library": crate::history::library(60),
+        "library": crate::history::library(),
         "openLibrary": asking.open_library,
         "report": asking.report,
-        "spend": crate::keys::stored_key(crate::harness::Agent::Gemini).map(|_| crate::spend::load().line()).unwrap_or_default(),
     })
-}
-
-/// Answers one request from the box's history and workflows panel, and
-/// shows a saved transcript in Finder.
-fn library_reply(request: &str) -> Value {
-    let reply = crate::history::handle(request);
-    #[cfg(target_os = "macos")]
-    if let Some(path) = reply.get("path").and_then(Value::as_str) {
-        #[allow(clippy::disallowed_methods)] // Finder shows the file; nothing is read back
-        let _ = Command::new("/usr/bin/open").arg("-R").arg(path).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
-    }
-    reply
 }
 
 /// A persistent overlay session owned by `waldo do`. It stays up across
@@ -759,6 +720,8 @@ pub struct Live {
     stdin: ChildStdin,
     lines: Receiver<String>,
     sock: PathBuf,
+    /// The conversation the person picked in the box to carry on.
+    carry: Option<crate::history::Conversation>,
 }
 
 impl Live {
@@ -773,6 +736,8 @@ impl Live {
         let mut cmd = Command::new(&path);
         cmd.arg("--home")
             .arg(state::dir())
+            .arg("--session")
+            .arg(std::process::id().to_string())
             .arg("--idle")
             .arg(s.idle.to_string())
             .arg("--socket")
@@ -799,12 +764,17 @@ impl Live {
             return Err("no pipes to the overlay".into());
         };
         crate::session::outlive_reader(&stdin);
-        let lines = read_helper_lines(stdout, true);
-        Ok(Live { child, stdin, lines, sock })
+        let lines = read_helper_lines(stdout);
+        Ok(Live { child, stdin, lines, sock, carry: None })
     }
 
     pub fn pid(&self) -> u32 {
         self.child.id()
+    }
+
+    /// The conversation picked since the last time this was asked.
+    pub fn take_carry(&mut self) -> Option<crate::history::Conversation> {
+        self.carry.take()
     }
 
     fn send(&mut self, msg: &Value) -> bool {
@@ -828,8 +798,9 @@ impl Live {
                         return Ok(None);
                     }
                     if let Some(req) = line.strip_prefix("library ") {
-                        let reply = library_reply(req);
-                        let _ = self.send(&reply);
+                        let reply = crate::history::handle(req);
+                        self.carry = reply.carry.or(self.carry.take());
+                        let _ = self.send(&reply.message);
                     }
                 }
                 Err(_) => return Ok(None),
@@ -888,54 +859,6 @@ impl Drop for Live {
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
-}
-
-/// Shows the box where the person types a task for Waldo, with the last
-/// answer above it when there is one. `opened` gets the box's process id
-/// as soon as it is up, so whoever ends the session can close it too.
-/// Returns what they typed, or None when they closed it.
-#[allow(clippy::disallowed_methods)] // the ask box is the helper in its own mode
-pub fn ask(asking: &Asking, opened: impl FnOnce(u32)) -> Result<Option<String>, String> {
-    let path = helper_now()?;
-    let mut child = Command::new(&path)
-        .arg("--home")
-        .arg(state::dir())
-        .arg("--ask")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .map_err(|e| format!("Could not open Waldo's box: {e}"))?;
-    opened(child.id());
-    let request = ask_message(asking);
-    let mut stdin = child.stdin.take();
-    if let Some(input) = stdin.as_mut() {
-        let _ = writeln!(input, "{request}");
-        let _ = input.flush();
-    }
-    let mut typed = None;
-    if let Some(out) = child.stdout.take() {
-        for line in BufReader::new(out).lines() {
-            let Ok(line) = line else { break };
-            if let Some(text) = line.strip_prefix("task ") {
-                typed = Some(text.trim().to_string());
-                break;
-            }
-            if line == "cancel" {
-                break;
-            }
-            if let Some(req) = line.strip_prefix("library ") {
-                let reply = library_reply(req);
-                if let Some(input) = stdin.as_mut() {
-                    let _ = writeln!(input, "{reply}");
-                    let _ = input.flush();
-                }
-            }
-        }
-    }
-    drop(stdin);
-    let _ = child.wait();
-    Ok(typed.filter(|t| !t.is_empty()))
 }
 
 /// Waits for control-option-W anywhere and runs `waldo do` for each press.
@@ -1095,12 +1018,8 @@ fn build_in_background() {
         return;
     }
     std::thread::spawn(|| {
-        let dest = built_path();
-        state::audit(json!({ "event": "overlay", "state": "building" }));
-        match build(&dest) {
-            Ok(()) => state::audit(json!({ "event": "overlay", "state": "built", "path": dest.display().to_string() })),
-            Err(e) => state::audit(json!({ "event": "overlay", "state": "not built", "error": e })),
-        }
+        // `waldo grant` builds it too, and says what went wrong.
+        let _ = build(&built_path());
     });
 }
 

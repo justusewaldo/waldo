@@ -17,7 +17,7 @@ use crate::exec::Executor;
 use crate::harness::{self, Agent, Ev, Thinking};
 pub use crate::job::{Heard, Host};
 use crate::job::{self, Job, Step};
-use crate::{google, keys, spend, state, tools, trace};
+use crate::{google, keys, spend, state, tools};
 use serde_json::{json, Value};
 use std::io::Write;
 use std::process::{Command, Stdio};
@@ -108,7 +108,7 @@ pub(crate) fn build_curl_config(url: &str, headers: &[(&str, String)], body: &Va
 }
 
 /// An error in words, without the key. Some providers repeat it when they turn
-/// it down, and these words go on screen, in the history, and in the records.
+/// it down, and these words go on screen.
 pub(crate) fn without_key(said: &str, key: &str) -> String {
     if key.is_empty() { said.to_string() } else { said.replace(key, "[your key]") }
 }
@@ -122,8 +122,15 @@ pub(crate) fn curl_bin() -> &'static str {
     "curl"
 }
 
-#[allow(clippy::disallowed_methods)] // calls system curl with config over stdin
+/// One model call.
 fn post_json(url: &str, headers: &[(&str, String)], body: &Value) -> Result<Value, String> {
+    // The key is the first header, for every provider.
+    let key = headers.first().map_or("", |(_, v)| v.strip_prefix("Bearer ").unwrap_or(v));
+    post_with_curl(url, headers, body).map_err(|e| without_key(&e, key))
+}
+
+#[allow(clippy::disallowed_methods)] // calls system curl with config over stdin
+fn post_with_curl(url: &str, headers: &[(&str, String)], body: &Value) -> Result<Value, String> {
     let cfg = build_curl_config(url, headers, body);
     let mut cmd = Command::new(curl_bin());
     cmd.args(["-sS", "--max-time", "120", "-K", "-"])
@@ -154,40 +161,6 @@ fn post_json(url: &str, headers: &[(&str, String)], body: &Value) -> Result<Valu
         return Err(msg.to_string());
     }
     Ok(parsed)
-}
-
-/// One model call, traced: the request's settings, then the full response
-/// with its usage, or the error. The messages themselves go in the trace as
-/// they are added, so no turn repeats the ones before it.
-fn traced_post(provider: &str, turn: usize, url: &str, headers: &[(&str, String)], body: &Value) -> Result<Value, String> {
-    let mut params = serde_json::Map::new();
-    if let Some(obj) = body.as_object() {
-        for (k, v) in obj {
-            if !matches!(k.as_str(), "messages" | "contents" | "system" | "systemInstruction" | "tools") {
-                params.insert(k.clone(), v.clone());
-            }
-        }
-    }
-    trace::event("llm.request", json!({ "provider": provider, "turn": turn, "params": params }));
-    let t0 = Instant::now();
-    // The key is the first header, for every provider.
-    let key = headers.first().map_or("", |(_, v)| v.strip_prefix("Bearer ").unwrap_or(v));
-    let result = post_json(url, headers, body).map_err(|e| without_key(&e, key));
-    let ms = t0.elapsed().as_millis() as u64;
-    match &result {
-        Ok(resp) => {
-            let usage = trace::Usage::from_response(resp);
-            if let Some(u) = &usage {
-                trace::add_usage(u);
-            }
-            trace::event(
-                "llm.response",
-                json!({ "provider": provider, "turn": turn, "took_ms": ms, "usage": usage.map(|u| u.to_json()), "body": resp }),
-            );
-        }
-        Err(e) => trace::event("llm.error", json!({ "provider": provider, "turn": turn, "took_ms": ms, "error": e })),
-    }
-    result
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -269,7 +242,7 @@ pub fn run(
     model: &str,
     thinking: Thinking,
     task: &str,
-    history: &mut Vec<(String, String)>,
+    history: &[(String, String)],
     host: &mut dyn Host,
 ) {
     let started = Instant::now();
@@ -277,12 +250,6 @@ pub fn run(
         host.event(Ev::Done { ok: false, note, answer: String::new() });
         return;
     }
-    state::audit(json!({
-        "event": "direct_run",
-        "agent": agent.id(),
-        "model": model,
-        "thinking": thinking.id(),
-    }));
 
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     crate::overlay::enable();
@@ -303,12 +270,6 @@ pub fn run(
     let secs = started.elapsed().as_secs_f64();
     match result {
         Ok((steps, answer)) => {
-            if !answer.is_empty() {
-                history.push((task.to_string(), answer.clone()));
-                if history.len() > 10 {
-                    history.remove(0);
-                }
-            }
             let note = harness::done_note(secs, steps);
             host.event(Ev::Done { ok: true, note, answer });
         }
@@ -418,12 +379,8 @@ fn run_anthropic(
     ];
     let mut steps = 0u32;
     let mut last_say = String::new();
-    trace::event(
-        "llm.setup",
-        json!({ "provider": "anthropic", "model": model, "thinking": thinking.id(), "system": sys, "tools": tools_val, "messages": messages }),
-    );
 
-    for turn in 1..=MAX_TURNS {
+    for _ in 1..=MAX_TURNS {
         if state::stopped() {
             return Err("Stopped by user.".into());
         }
@@ -449,7 +406,7 @@ fn run_anthropic(
                 "budget_tokens": budget_tokens,
             });
         }
-        let resp = traced_post("anthropic", turn, "https://api.anthropic.com/v1/messages", &headers, &body)?;
+        let resp = post_json("https://api.anthropic.com/v1/messages", &headers, &body)?;
         let (texts, calls) = parse_anthropic_turn(&resp);
         for t in texts {
             last_say = t.clone();
@@ -495,9 +452,7 @@ fn run_anthropic(
                 "content": content,
             }));
         }
-        let reply = json!({ "role": "user", "content": results });
-        trace::event("llm.tool_results", json!({ "provider": "anthropic", "turn": turn, "messages": [&reply] }));
-        messages.push(reply);
+        messages.push(json!({ "role": "user", "content": results }));
     }
     Err(out_of_turns(steps))
 }
@@ -533,17 +488,9 @@ fn prune_google(contents: &mut [Value]) {
     }
 }
 
-/// Holds the next call when money says so. The month's limit ends the run.
-/// The job's asks the person, who can let it go on for as much again.
+/// Holds the next call when the job has reached its limit, and asks the person,
+/// who can let it go on for as much again.
 fn may_spend(used: f64, limit: &mut f64, host: &mut dyn Host) -> Result<(), String> {
-    let s = spend::load();
-    if s.over() {
-        return Err(format!(
-            "Waldo stopped at his own limit for your Gemini key: {}. This is Waldo's count, not Google's bill. Raise it with `waldo budget {:.0}`, or switch to Claude Code or Antigravity with the login you already have.",
-            s.line(),
-            (s.month_limit * 2.0).max(10.0)
-        ));
-    }
     if *limit <= 0.0 || used < *limit {
         return Ok(());
     }
@@ -556,10 +503,10 @@ fn may_spend(used: f64, limit: &mut f64, host: &mut dyn Host) -> Result<(), Stri
     });
     match host.card(&card, std::time::Duration::from_secs(job::DECIDE_SECONDS * 5)) {
         Heard::Said(v) if v["pick"] == 0 => {
-            *limit += s.job_limit.max(0.5);
+            *limit += spend::job_limit().max(0.5);
             Ok(())
         }
-        _ => Err(format!("This job reached Waldo's limit of {} for one job, so he stopped. The job is not finished. `waldo budget --job N` changes the limit.", spend::dollars(*limit))),
+        _ => Err(format!("This job reached Waldo's limit of {} for one job, so he stopped. The job is not finished. `waldo budget N` changes the limit.", spend::dollars(*limit))),
     }
 }
 
@@ -574,7 +521,6 @@ fn run_google(
     exec: &mut Executor,
     host: &mut dyn Host,
 ) -> Result<(u32, String), String> {
-    let began = state::unix_seconds();
     let mut contents: Vec<Value> = Vec::new();
     for (u, a) in history {
         contents.push(google::user(u));
@@ -585,15 +531,11 @@ fn run_google(
     let mut tools = google::waldo_tools();
     tools.extend(job::tools());
     let sys = format!("{}\n\n{}", system_instructions(thinking), job::PROMPT);
-    trace::event(
-        "llm.setup",
-        json!({ "provider": "gemini", "model": model, "thinking": thinking.id(), "system": sys, "tools": tools, "messages": contents }),
-    );
 
     let mut job = Job::new(task);
     let mut steps = 0u32;
     let mut last_say = String::new();
-    let (mut used, mut limit) = (0.0, spend::load().job_limit);
+    let (mut used, mut limit) = (0.0, spend::job_limit());
     let mut must_call: Option<&str> = None;
     // The last look the AI took, to look again at the same place at the end.
     let mut last_look = json!({});
@@ -606,8 +548,7 @@ fn run_google(
         }
         may_spend(used, &mut limit, host)?;
         prune_google(&mut contents);
-        let t0 = Instant::now();
-        let ask = google::Ask { key, model, thinking, system: &sys, tools: &tools, contents: &contents, must_call: must_call.take(), turn };
+        let ask = google::Ask { key, model, thinking, system: &sys, tools: &tools, contents: &contents, must_call: must_call.take() };
         let reply = google::send(&ask).map_err(|f| f.for_a_person())?;
         used += reply.usd;
         for t in &reply.texts {
@@ -621,7 +562,6 @@ fn run_google(
             contents.push(google::user(&nudge));
             continue;
         }
-        state::audit(json!({ "event": "turn", "calls": reply.calls.len(), "ms": t0.elapsed().as_millis() as u64 }));
         contents.push(reply.content);
 
         // One call at a time. After one fails, the rest of the turn is not
@@ -656,8 +596,8 @@ fn run_google(
                             continue;
                         }
                         let picture = look.image.as_deref().map(b64_encode);
-                        let steers: Vec<String> = state::steers_since(began).into_iter().map(|(_, t)| t).collect();
-                        let report = match job.audit(key, model, thinking, claims.clone(), (&look.text, picture.as_deref()), &steers, turn) {
+                        let steers = state::steers_so_far();
+                        let report = match job.audit(key, model, thinking, claims.clone(), (&look.text, picture.as_deref()), &steers) {
                             Ok(r) => r,
                             // The work is done either way. The report says no one checked it.
                             Err(f) if f.why == google::Why::Stopped => return Err("Stopped by user.".into()),
@@ -667,7 +607,6 @@ fn run_google(
                             parts.push(google::answer(call, &again, true, None));
                             continue;
                         }
-                        trace::event("job.report", report.to_json());
                         host.event(Ev::Report(report.to_json()));
                         return Ok((steps, report.words()));
                     }
@@ -690,7 +629,7 @@ fn run_google(
             }
             let out = exec.call(&call.name, &call.args);
             let picture = out.image.as_deref().map(b64_encode);
-            job.note(&line, &out.text, out.is_error, picture.as_deref());
+            job.note(&line.shown, &out.text, out.is_error, picture.as_deref());
             if out.is_error {
                 host.event(Ev::ToolError(harness::cut(&harness::for_a_person(&out.text), 220)));
                 failed = Some(harness::cut(&out.text, 160));
@@ -701,9 +640,7 @@ fn run_google(
             }
             parts.push(google::answer(call, &text, out.is_error, picture.as_deref()));
         }
-        let reply = json!({ "role": "user", "parts": parts });
-        trace::event("llm.tool_results", json!({ "provider": "gemini", "turn": turn, "messages": [&reply] }));
-        contents.push(reply);
+        contents.push(json!({ "role": "user", "parts": parts }));
     }
     Err(out_of_turns(steps))
 }
@@ -816,19 +753,11 @@ fn run_openai_compat(
 
     let tools_val = openai_tools();
     let url = openai_endpoint(agent);
-    let mut headers = vec![("Authorization", format!("Bearer {api_key}"))];
-    if agent == Agent::OpenRouter {
-        headers.push(("HTTP-Referer", "https://justusewaldo.com".to_string()));
-        headers.push(("X-Title", "Waldo".to_string()));
-    }
+    let headers = [("Authorization", format!("Bearer {api_key}"))];
     let mut steps = 0u32;
     let mut last_say = String::new();
-    trace::event(
-        "llm.setup",
-        json!({ "provider": agent.id(), "api": "chat completions", "model": model, "thinking": thinking.id(), "system": sys, "tools": tools_val, "messages": messages }),
-    );
 
-    for turn in 1..=MAX_TURNS {
+    for _ in 1..=MAX_TURNS {
         if state::stopped() {
             return Err("Stopped by user.".into());
         }
@@ -845,7 +774,7 @@ fn run_openai_compat(
             };
             body["reasoning_effort"] = json!(effort);
         }
-        let resp = traced_post(agent.id(), turn, url, &headers, &body)?;
+        let resp = post_json(url, &headers, &body)?;
         let (text, calls, assistant_msg) = parse_openai_turn(&resp)?;
         if let Some(t) = text {
             last_say = t.clone();
@@ -855,7 +784,6 @@ fn run_openai_compat(
             return Ok((steps, last_say));
         }
         messages.push(assistant_msg);
-        let mut added: Vec<Value> = Vec::new();
         let mut latest_image: Option<Vec<u8>> = None;
         let executed = execute_turn_calls(&calls, |call| {
             if state::stopped() {
@@ -873,13 +801,11 @@ fn run_openai_compat(
             if out.image.is_some() {
                 latest_image = out.image;
             }
-            let reply = json!({
+            messages.push(json!({
                 "role": "tool",
                 "tool_call_id": call.id,
                 "content": out.text,
-            });
-            added.push(reply.clone());
-            messages.push(reply);
+            }));
         }
         if let Some(jpeg) = latest_image {
             prune_openai_images(&mut messages);
@@ -892,10 +818,8 @@ fn run_openai_compat(
                     { "type": "image_url", "image_url": { "url": format!("data:image/jpeg;base64,{b64}") } }
                 ]
             });
-            added.push(shot.clone());
             messages.push(shot);
         }
-        trace::event("llm.tool_results", json!({ "provider": agent.id(), "turn": turn, "messages": added }));
     }
     Err(out_of_turns(steps))
 }
@@ -980,8 +904,7 @@ mod tests {
         assert!(may_spend(2.9, &mut limit, &mut Says(Heard::Silence)).is_ok(), "under the limit nobody is asked");
         assert!(may_spend(3.1, &mut limit, &mut Says(Heard::Silence)).unwrap_err().contains("not finished"));
         assert!(may_spend(3.1, &mut limit, &mut Says(Heard::Said(json!({ "pick": 0 })))).is_ok() && limit > 3.1);
-        spend::add(1000.0);
-        assert!(may_spend(0.0, &mut limit, &mut Says(Heard::Said(json!({ "pick": 0 })))).unwrap_err().contains("waldo budget 20"));
+        assert_eq!(std::fs::read_dir(&home).unwrap().count(), 0, "what the job used is in memory only");
         let _ = std::fs::remove_dir_all(&home);
     }
 
@@ -1037,15 +960,12 @@ mod tests {
         let Ok((Agent::Groq, Backend::DirectApi { key, model, thinking })) = resolve_backend(None, None, None) else { panic!("the stray key is all there is") };
         for answer in [Heard::Nobody, Heard::Silence, Heard::Said(json!({ "pick": 1 }))] {
             let mut p = person(answer);
-            run(Agent::Groq, &key, &model, thinking, "x", &mut Vec::new(), &mut p);
+            run(Agent::Groq, &key, &model, thinking, "x", &[], &mut p);
             assert!(p.asked[0]["question"].as_str().unwrap().contains("GROQ_API_KEY"), "told which key, and asked");
             let (ok, note) = p.ended.unwrap();
             assert!(!ok && note.contains("nothing was billed") && note.contains("printenv GROQ_API_KEY | waldo key groq -"), "{note}");
             assert!(!note.contains(&key) && !p.asked[0].to_string().contains(&key), "the key itself is never shown");
         }
-        let log = std::fs::read_to_string(state::audit_path()).unwrap_or_default();
-        assert!(!log.contains("direct_run"), "no run began: {log}");
-
         // A yes holds for this process. A key saved in Waldo needs no question.
         assert!(may_bill(Agent::Groq, &key, &mut person(Heard::Said(json!({ "pick": 0 })))).is_ok());
         assert!(may_bill(Agent::Groq, &key, &mut person(Heard::Nobody)).is_ok());

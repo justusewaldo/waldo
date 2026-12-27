@@ -74,6 +74,9 @@ pub struct Connector {
     pub build: fn(&mut Command, &Turn),
     /// Turns one line of its output into events.
     pub read: fn(&mut Reader, &str) -> Vec<Ev>,
+    /// Its runs leave no session of their own on disk, so there is none to carry
+    /// on. A follow-up gets the earlier words from Waldo instead.
+    pub forgets: bool,
 }
 
 /// One turn of a task, as [`Connector::build`] gets it.
@@ -128,6 +131,7 @@ impl Connector {
         prepare: |_, _| Ok(work_dir()),
         build: |_, _| {},
         read: |_, _| Vec::new(),
+        forgets: false,
     };
 
     /// The command, where its installers put it. An app started from the Dock
@@ -178,15 +182,23 @@ pub(crate) fn home() -> PathBuf {
     std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| "/".into())
 }
 
-/// Waldo's own folder for runs, with nothing of the person's in it.
+/// Waldo's own folder for runs, with nothing of the person's in it. It goes when
+/// the session ends, unless an AI put something there.
 pub(crate) fn work_dir() -> PathBuf {
-    let dir = crate::state::dir().join("work");
-    let _ = std::fs::create_dir_all(&dir);
+    let dir = crate::state::run_dir().join("work");
+    crate::state::make_private_dir(&dir);
     if dir.is_dir() {
         dir
     } else {
         home()
     }
+}
+
+/// Removes what Waldo made for the runs of a session. A folder with something
+/// else in it stays: that is what the person asked an AI to make.
+pub fn clear_run_folders() {
+    agy::clear();
+    let _ = std::fs::remove_dir(crate::state::run_dir().join("work"));
 }
 
 // ---- AIs with no run of their own here -------------------------------------

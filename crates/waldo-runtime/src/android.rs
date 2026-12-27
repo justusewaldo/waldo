@@ -8,15 +8,14 @@
 //! with `adb forward tcp:17420 tcp:17420` and `WALDO_ANDROID=1`, every tool
 //! call (`see`, `click`, `type`, `key`, `scroll`, `drag`, `app`, `confirm`)
 //! executes against the in-memory Android AccessibilityService at 90Hz while
-//! sharing `waldo-runtime`'s deterministic UI exhaust (`exhaust.json`), stop/pause/
-//! bypass switches, and audit log (`audit.jsonl`).
+//! sharing `waldo-runtime`'s UI exhaust and stop/pause/bypass switches.
 
 use crate::exhaust::{self, Exhaust};
 use crate::state;
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Write};
 use std::net::{SocketAddr, TcpStream};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 pub const DEFAULT_BRIDGE_ADDR: &str = "127.0.0.1:17420";
 
@@ -145,14 +144,12 @@ impl Default for AndroidExecutor {
 impl AndroidExecutor {
     pub fn new() -> Self {
         Self {
-            exhaust: Exhaust::load(),
+            exhaust: Exhaust::default(),
             last_app: String::new(),
         }
     }
 
     pub fn call(&mut self, tool: &str, args: &Value) -> AndroidOutput {
-        let started = Instant::now();
-
         if state::stopped() {
             return AndroidOutput {
                 text: "Stopped by the user. Nothing was done. Do not retry and do not look for another way. Tell the user you have stopped and wait. They resume with `waldo resume`.".into(),
@@ -179,7 +176,7 @@ impl AndroidExecutor {
         let out = match rpc_call(&req, timeout) {
             Ok(resp) => {
                 if resp.get("stopped").and_then(Value::as_bool).unwrap_or(false) {
-                    state::stop("stopped from Android overlay");
+                    state::stop();
                 }
                 if let Some(app_name) = resp.get("app_name").and_then(Value::as_str).filter(|s| !s.is_empty()) {
                     self.last_app = app_name.to_string();
@@ -212,14 +209,6 @@ impl AndroidExecutor {
             },
         };
 
-        state::audit(json!({
-            "tool": tool,
-            "target": "android",
-            "args": state::for_the_log(args),
-            "ok": !out.is_error,
-            "ms": started.elapsed().as_millis() as u64,
-            "result": crate::harness::cut(&out.text, 240),
-        }));
 
         out
     }

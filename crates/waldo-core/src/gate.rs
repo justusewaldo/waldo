@@ -7,7 +7,6 @@ use crate::cf::Cf;
 use crate::ffi::*;
 use crate::hooks::{GateEvent, Hooks, NoopHooks};
 use crate::state;
-use serde_json::json;
 use std::fs;
 use std::io;
 use std::os::fd::AsRawFd;
@@ -176,8 +175,8 @@ pub fn ask_with_hooks(
     ask_showing(gate, summary, "", place, timeout, hooks)
 }
 
-/// The same, with words the person sees and no file keeps, such as the command
-/// about to go into a terminal. It may hold a password.
+/// The same, with words for the person to read first, such as the command about
+/// to go into a terminal.
 pub fn ask_showing(
     gate: Gate,
     summary: &str,
@@ -199,22 +198,8 @@ pub fn ask_showing(
     };
     hooks.on_gate(GateEvent::Closing);
     let _ = fs::remove_file(pending_file());
-    let answered = match answer {
-        Answer::Deny => "deny",
-        Answer::Once => "once",
-        Answer::Minutes(_) => "minutes",
-        Answer::Stop => "stop",
-    };
-    hooks.on_gate(GateEvent::Answered { gate: gate.id(), summary, place, answer: answered });
-    state::audit(json!({
-        "event": "gate",
-        "gate": gate.id(),
-        "summary": summary,
-        "place": place,
-        "answer": answered,
-    }));
     if answer == Answer::Stop {
-        state::stop("stopped from a gate dialog");
+        state::stop();
     }
     answer
 }

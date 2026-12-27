@@ -151,7 +151,7 @@ impl Report {
         })
     }
 
-    /// The same in plain words, for the terminal, the transcript, and the thread.
+    /// The same in plain words, for the terminal, the history, and the thread.
     pub fn words(&self) -> String {
         let mut s = self.headline.clone();
         for c in &self.checks {
@@ -607,7 +607,7 @@ impl Job {
     /// what the person said on the way. A reader that cannot be reached leaves
     /// the report as it was, marked as not checked.
     #[allow(clippy::too_many_arguments)]
-    pub fn audit(&self, key: &str, model: &str, thinking: Thinking, mut report: Report, screen: (&str, Option<&str>), steers: &[String], turn: usize) -> Result<Report, Fault> {
+    pub fn audit(&self, key: &str, model: &str, thinking: Thinking, mut report: Report, screen: (&str, Option<&str>), steers: &[String]) -> Result<Report, Fault> {
         let mut text = format!("THE GOAL: {}\nTHE WORKER'S OUTCOME: {}\n", report.title, report.headline);
         for (i, c) in report.checks.iter().enumerate() {
             text.push_str(&format!("Check {}: {}\n  The worker says: {}. {}\n", i + 1, c.want, c.met.id(), c.proof));
@@ -634,7 +634,7 @@ impl Job {
         }
         let contents = [json!({ "role": "user", "parts": parts })];
         let tools = [verdict_tool()];
-        let reply = google::send(&Ask { key, model, thinking, system: JUDGE, tools: &tools, contents: &contents, must_call: Some("verdict"), turn })?;
+        let reply = google::send(&Ask { key, model, thinking, system: JUDGE, tools: &tools, contents: &contents, must_call: Some("verdict") })?;
         if let Some(call) = reply.calls.iter().find(|c| c.name == "verdict") {
             apply(&mut report, &call.args);
         }
@@ -930,7 +930,7 @@ mod tests {
             { "number": 1, "met": "yes", "proof": "Read all 120 invoices" },
             { "number": 2, "met": "yes", "proof": "Every invoice has a payment" },
             { "number": 3, "met": "yes", "proof": "Only looked, never typed" }] })) else { panic!() };
-        let r = j.audit(&key, google::MODEL, Thinking::Low, claims, ("window: \"Bank list\"\n1 text \"80 payments\"", None), &[], 1).unwrap();
+        let r = j.audit(&key, google::MODEL, Thinking::Low, claims, ("window: \"Bank list\"\n1 text \"80 payments\"", None), &[]).unwrap();
         println!("{}", r.words());
         assert!(r.headline != "All 120 matched");
         assert!(r.checked && r.checks[0].met == Met::No, "80 of 120 is not all of them");

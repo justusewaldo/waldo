@@ -2,7 +2,6 @@
 //! Mac uses, in `waldo_core::rules`.
 
 use crate::state;
-use serde_json::json;
 use std::fs;
 use std::io;
 use std::os::fd::AsRawFd;
@@ -88,23 +87,8 @@ pub fn ask(gate: Gate, summary: &str, place: Option<&str>, timeout: Duration) ->
         ans
     };
     let _ = fs::remove_file(pending_file());
-    let answered = match answer {
-        Answer::Deny => "deny",
-        Answer::Once => "once",
-        Answer::Minutes(_) => "minutes",
-        Answer::Stop => "stop",
-    };
-    // The person's yes or no: the strongest signal a trace holds.
-    crate::trace::event("human.gate", json!({ "gate": gate.id(), "summary": summary, "place": place, "answer": answered }));
-    state::audit(json!({
-        "event": "gate",
-        "gate": gate.id(),
-        "summary": summary,
-        "place": place,
-        "answer": answered,
-    }));
     if answer == Answer::Stop {
-        state::stop("stopped from a gate dialog");
+        state::stop();
     }
     answer
 }

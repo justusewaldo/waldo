@@ -1,9 +1,9 @@
 //! Host hooks that wire Waldo's overlay, pause and play, steering,
-//! ScreenCaptureKit screenshots, and run traces into `waldo-core`.
+//! and ScreenCaptureKit screenshots into `waldo-core`.
 
 use crate::overlay::{self, Aim, Kind, Shot};
-use crate::{driver, state, trace};
-use serde_json::{json, Value};
+use crate::{driver, state};
+use serde_json::Value;
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 use waldo_core::exec::Output;
@@ -66,7 +66,7 @@ fn to_overlay_aim(hint: &ActionHint) -> Aim {
 }
 
 /// Bridges `waldo_core::exec::Executor` to Waldo's overlay, pause/play,
-/// steering, ScreenCaptureKit capture, and trace recorder.
+/// steering, and ScreenCaptureKit capture.
 #[derive(Default)]
 pub struct RuntimeHooks;
 
@@ -131,16 +131,10 @@ impl Hooks for RuntimeHooks {
         None
     }
 
-    fn on_gate(&mut self, event: GateEvent<'_>) {
+    fn on_gate(&mut self, event: GateEvent) {
         match event {
             GateEvent::Opening => overlay::gate(true),
             GateEvent::Closing => overlay::gate(false),
-            GateEvent::Answered { gate, summary, place, answer } => {
-                trace::event(
-                    "human.gate",
-                    json!({ "gate": gate, "summary": summary, "place": place, "answer": answer }),
-                );
-            }
         }
     }
 
@@ -166,11 +160,9 @@ impl Hooks for RuntimeHooks {
 
     fn on_call_end(
         &mut self,
-        tool: &str,
-        args: &Value,
+        _tool: &str,
+        _args: &Value,
         out: &mut Output,
-        elapsed_ms: u64,
-        hide_text: bool,
         aimed: bool,
     ) {
         // The person steered while this call ran or waited: the AI reads it now.
@@ -181,16 +173,6 @@ impl Hooks for RuntimeHooks {
             out.text.push_str(&state::steer_message(&steers));
         }
         driver::call_ends(out);
-        trace::tool(
-            tool,
-            args,
-            &out.text,
-            out.is_error,
-            out.image.as_deref(),
-            elapsed_ms,
-            hide_text,
-            &steers,
-        );
         if aimed {
             overlay::result(!out.is_error, out.text.contains("Verified"));
         }

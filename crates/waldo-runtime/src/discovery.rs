@@ -536,7 +536,13 @@ fn save_cache(snap: &DiscoverySnapshot) {
         let _ = std::fs::create_dir_all(parent);
     }
     let tmp = path.with_extension(format!("writing-{}", std::process::id()));
-    if let Ok(text) = serde_json::to_string_pretty(snap) {
+    // The plan is an account detail. It is for the screen, and not for the file.
+    let mut kept = snap.clone();
+    for h in &mut kept.harnesses {
+        h.plan = None;
+        h.auth_methods.clear();
+    }
+    if let Ok(text) = serde_json::to_string_pretty(&kept) {
         if std::fs::write(&tmp, format!("{text}\n")).is_ok() {
             let _ = std::fs::rename(&tmp, &path);
         }
@@ -1580,7 +1586,7 @@ mod tests {
     #[test]
     fn an_ai_listed_in_a_file_runs_a_task() {
         use crate::acp::{run_prompt, AcpRun};
-        use crate::harness::{resolve_target, Backend, Ev, Server};
+        use crate::harness::{resolve_target, tool_line, Backend, Ev, Server};
         use std::os::unix::fs::PermissionsExt;
         let _turn = state::TEST_HOME.lock().unwrap_or_else(|e| e.into_inner());
         let root = std::env::temp_dir().join(format!("waldo-listed-{}", std::process::id()));
@@ -1633,7 +1639,7 @@ done
         let run = AcpRun { spec: &spec, task: "open Notes", instructions: "", resume: None, model: None, thinking: None, server: &server };
         let mut events = Vec::new();
         run_prompt(&run, |_| {}, |ev| events.push(ev)).unwrap();
-        assert!(events.contains(&Ev::Tool("see Notes".into())), "{events:?}");
+        assert!(events.contains(&Ev::Tool(tool_line("mcp__waldo__see", &json!({ "app": "Notes" })))), "{events:?}");
         assert!(matches!(events.last(), Some(Ev::Done { ok: true, answer, .. }) if answer == "Notes is open."));
         let key = std::fs::read_to_string(root.join("path/my-agent.key")).unwrap();
         assert_eq!(key.trim(), "none", "the key it was told to drop is gone");

@@ -8,7 +8,13 @@ pub use waldo_core::tools::{compact_schema, instructions as contract, list, Cont
 /// The screen-only contract, which Waldo gives an AI unless it asks for another.
 pub const INSTRUCTIONS: &str = waldo_core::tools::SCREEN_ONLY_INSTRUCTIONS;
 
-/// The contract, with the steering section and this user's secret mark.
+/// How Waldo's server starts a reply to a call that failed, when the AI is
+/// Claude Code in a run of Waldo's own. Claude Code copies the whole reply of a
+/// call that is marked as an error into a log on disk, screen text and all. So
+/// the server says that it failed in words, and leaves the mark out.
+pub const FAILED: &str = "FAILED. ";
+
+/// The contract, with the steering section and this session's secret mark.
 /// Everything that briefs a model on a task from Waldo's box uses this.
 pub fn instructions() -> String {
     instructions_for(ContractMode::ScreenOnly)

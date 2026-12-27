@@ -194,7 +194,7 @@ if POINTER and os.path.exists(ASK):
     check("the panel took no press for a real one", seen.count("real") == 0, " ".join(seen))
 
 # Stop switch.
-waldo("stop", "live test")
+waldo("stop")
 text, err, _ = s.tool("see", app="Calculator", screenshot=False)
 check("stop refuses every tool", err and "Stopped by the user" in text)
 text, err, _ = s.tool("click", label="1", app="Calculator")
@@ -202,13 +202,6 @@ check("stop refuses clicks", err and "Stopped by the user" in text)
 waldo("resume")
 text, err, _ = s.tool("see", app="Calculator", screenshot=False)
 check("resume clears it", not err)
-
-# Audit log.
-log = open(os.path.join(HOME, "audit.jsonl")).read().splitlines()
-events = [json.loads(l) for l in log]
-logged = sum(1 for e in events if e["event"] == "tool")
-check("every call is in the audit log", logged == s.calls, f"{logged} of {s.calls}")
-check("the gate answer is in the audit log", any(e["event"] == "gate" for e in events))
 
 if not was_running:
     s.tool("click", label="Clear", role="button", app="Calculator")

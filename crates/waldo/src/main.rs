@@ -25,6 +25,7 @@ waldo: hands for every AI on this Mac
                             With no task, Waldo's box opens on screen to type it.
                             --box runs TASK in the box and keeps it for follow-ups.
                             --library opens the box on your history and workflows.
+                            --carry-on ID goes on from a conversation in the history.
                             --with claude, gemini, opencode, codex, grok, groq, openrouter, or an ACP harness.
                             --model MODEL overrides the model for this task.
                             --thinking off|low|medium|high|xhigh overrides thinking for this task.
@@ -44,10 +45,9 @@ waldo: hands for every AI on this Mac
   waldo key [AI] [-|--clear]
                             Optional: add an API key of your own (claude, gemini, openai, grok,
                             groq, openrouter). - asks for it, or reads it from stdin.
-  waldo budget [MONTH] [--job N]
-                            What Waldo has spent on your own Gemini key, and his limits, in US dollars.
+  waldo budget [N]          What one job may use of your own Gemini key, in US dollars.
   waldo bypass [on|off]     Turn bypass permissions mode on or off across sessions.
-  waldo exhaust [on|off|clear] Show or manage learned UI exhaust (rank-0 controls, field physics).
+  waldo exhaust [on|off]    Whether Waldo learns, in one session, which controls work.
   waldo listen              Press control-option-W anywhere to ask Waldo. Runs until ctrl-C.
   waldo mcp                 Run as an MCP server on stdio. Your agent starts this.
   waldo connect [APP]       Give Waldo to an AI app: claude, agy, or cursor. With none, prints the setup.
@@ -57,28 +57,24 @@ waldo: hands for every AI on this Mac
   waldo status [--json] [--refresh|--cached]
                             Show grants, displays, active AI/model, and the stop switch.
   waldo grant               Ask macOS for the grants and open the right Settings panes.
-  waldo pause [reason]      Pause Waldo. His tool calls wait until you press play.
+  waldo pause               Pause Waldo. His tool calls wait until you press play.
   waldo steer TEXT          Steer the AI mid task. Its next step reads your note.
   waldo play                Carry on after a pause, or after a stop. Same as resume.
-  waldo stop [reason]       Stop every session now. Nothing runs until play.
+  waldo stop                Stop every session now. Nothing runs until play.
   waldo resume              Clear the stop switch and any pause.
   waldo corner [on|off]     Turn the top-left corner stop on or off. It starts off.
   waldo edge [on|off]       Turn the right edge stop on or off. It starts off.
-  waldo history [N]         List recent tasks. show ID prints one. --json for the app.
-  waldo transcript [ID]     Save a task as Markdown in its run folder in ~/.waldo.
+  waldo history [N]         Your conversations with Waldo, on this computer only. show ID,
+                            carry-on ID TASK, save ID, delete ID, clear.
+                            keep off|7|30|forever says how many days they stay. 30 to start with.
   waldo workflow            List saved workflows. save NAME -- TASK, run NAME, delete NAME.
-  waldo sessions [N]        List session folders in ~/.waldo, each with its runs.
-  waldo traces [N]          List runs. on|off records each one in full: every model call, tool call,
-                            and screenshot. It starts off. show ID, path, export [--since DAY] [OUT],
-                            prune --days N removes the full records and keeps the rest.
-  waldo usage [--days N]    Tokens, cost, time, and success rate by AI and model.
+  waldo forget              List what older versions left here, and delete it after a yes.
   waldo call TOOL [JSON]    Run one tool. Add --image PATH to save the screenshot.
   waldo policy              Print the gate policy in force, as JSON.
-  waldo log [N]             Print the last N lines of the audit log. Default 20.
   waldo windows             List the windows on screen with their ids.
 
-Records: what Waldo has done lives in ~/.waldo, one folder per session, run, and workflow.
-Waldo keeps screenshots only after `waldo traces on`.
+Waldo keeps your history, workflows, settings, and keys, and nothing else. docs/privacy.md
+lists every file.
 
 To stop Waldo: press esc or Pause, then Stop, or run `waldo stop`. With `waldo edge on`
 or `waldo corner on`, pushing the pointer into the right edge or the top-left corner stops him too.";

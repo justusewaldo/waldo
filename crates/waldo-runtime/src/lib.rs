@@ -3,8 +3,8 @@
 //! Pure OS tools (`apps`, `ax`, `cf`, `ffi`, `geom`, `hooks`, `input`, `panel`,
 //! `screen`, `verify`, `exhaust`, `gate`, and the core `exec::Executor`) come
 //! directly from `waldo-core`. This crate layers the on-screen overlay, pause
-//! and play, steering, traces, sessions, CLI harnesses, direct API runner,
-//! Android bridge, and Linux backend on top.
+//! and play, steering, the history, CLI harnesses, direct API runner, Android
+//! bridge, and Linux backend on top.
 
 pub use waldo_core::{exhaust, geom, hooks, MACOS_ONLY};
 
@@ -17,6 +17,7 @@ pub mod connector;
 pub mod direct;
 pub mod discovery;
 pub mod env;
+pub mod forget;
 pub mod google;
 pub mod harness;
 pub mod history;
@@ -27,7 +28,7 @@ pub mod spend;
 pub mod state;
 pub mod store;
 pub mod tools;
-pub mod trace;
+pub mod workflows;
 
 #[cfg(target_os = "macos")]
 pub mod runtime_hooks;

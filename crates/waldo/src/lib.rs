@@ -6,7 +6,7 @@
 //!   clients use for this package.
 //!
 //! The tools live in the `waldo-core` crate. The overlay, the connectors, and
-//! the records live in `waldo-runtime`.
+//! the history live in `waldo-runtime`.
 
 #[cfg(target_os = "macos")]
 pub mod body;

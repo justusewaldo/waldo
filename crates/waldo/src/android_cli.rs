@@ -61,13 +61,7 @@ pub fn run(args: &[String], help: &str) -> ExitCode {
             println!("Stop switch:       {}", if state::stopped() { "ON" } else { "off" });
             println!("Paused:            {}", if state::paused() { "yes" } else { "no" });
             println!("Bypass mode:       {}", if state::bypassed() { "ON" } else { "off" });
-            let ex = exhaust::Exhaust::load();
-            println!(
-                "Exhaust:           {} ({} controls across {} scopes)",
-                if exhaust::enabled() { "ON" } else { "off" },
-                ex.total_controls(),
-                ex.controls.len()
-            );
+            println!("Exhaust:           {}", if exhaust::enabled() { "ON" } else { "off" });
             println!("State folder:      {}", state::dir().display());
             ExitCode::SUCCESS
         }
@@ -101,34 +95,32 @@ pub fn run(args: &[String], help: &str) -> ExitCode {
             if out.is_error { ExitCode::from(1) } else { ExitCode::SUCCESS }
         }
         "stop" => {
-            let reason = if rest.is_empty() { "waldo stop".to_string() } else { rest.join(" ") };
-            state::stop(&reason);
-            let _ = android::rpc_call(&json!({"cmd": "stop", "reason": reason}), Duration::from_secs(2));
+            state::stop();
+            let _ = android::rpc_call(&json!({"cmd": "stop"}), Duration::from_secs(2));
             println!("Stopped.");
             ExitCode::SUCCESS
         }
         "resume" | "play" => {
-            state::play("waldo resume");
+            state::play();
             let _ = android::rpc_call(&json!({"cmd": "resume"}), Duration::from_secs(2));
             println!("Resumed.");
             ExitCode::SUCCESS
         }
         "pause" => {
-            let reason = if rest.is_empty() { "waldo pause".to_string() } else { rest.join(" ") };
-            state::pause(&reason);
-            let _ = android::rpc_call(&json!({"cmd": "pause", "reason": reason}), Duration::from_secs(2));
+            state::pause();
+            let _ = android::rpc_call(&json!({"cmd": "pause"}), Duration::from_secs(2));
             println!("Paused.");
             ExitCode::SUCCESS
         }
         "bypass" => {
             match rest.first().map(|s| s.as_str()) {
                 Some("on") | Some("1") | Some("true") => {
-                    state::set_bypass(true, "waldo bypass on");
+                    state::set_bypass(true);
                     let _ = android::rpc_call(&json!({"cmd": "bypass", "on": true}), Duration::from_secs(2));
                     println!("Bypass permissions: ON.");
                 }
                 Some("off") | Some("0") | Some("false") => {
-                    state::set_bypass(false, "waldo bypass off");
+                    state::set_bypass(false);
                     let _ = android::rpc_call(&json!({"cmd": "bypass", "on": false}), Duration::from_secs(2));
                     println!("Bypass permissions: off.");
                 }
@@ -140,28 +132,11 @@ pub fn run(args: &[String], help: &str) -> ExitCode {
         }
         "exhaust" => {
             match rest.first().map(|s| s.as_str()) {
-                Some("on") => {
-                    exhaust::set_enabled(true, "waldo exhaust on");
-                    println!("Exhaust: ON.");
-                }
-                Some("off") => {
-                    exhaust::set_enabled(false, "waldo exhaust off");
-                    println!("Exhaust: off.");
-                }
-                Some("clear") => {
-                    exhaust::clear();
-                    println!("Exhaust cleared.");
-                }
-                _ => {
-                    let ex = exhaust::Exhaust::load();
-                    println!(
-                        "Exhaust: {} ({} controls across {} scopes)",
-                        if exhaust::enabled() { "ON" } else { "off" },
-                        ex.total_controls(),
-                        ex.controls.len()
-                    );
-                }
+                Some("on") => drop(exhaust::set_enabled(true)),
+                Some("off") => drop(exhaust::set_enabled(false)),
+                _ => {}
             }
+            println!("Exhaust: {}.", if exhaust::enabled() { "ON" } else { "off" });
             ExitCode::SUCCESS
         }
         "key" => {
@@ -211,22 +186,21 @@ pub fn run(args: &[String], help: &str) -> ExitCode {
                 println!("Opened Waldo command bar on tablet screen.");
                 return ExitCode::SUCCESS;
             }
-            state::play("waldo do");
+            state::play();
             // Prefer direct in-process API if key is configured locally, otherwise ask the APK runner
             if let Ok((agent, _)) = harness::resolve(None) {
                 if let Some(key) = harness::api_key(agent) {
                     let model = agent.resolve_model(None, true);
                     let thinking = agent.resolve_thinking(None);
                     let mut final_err = false;
-                    let mut history = Vec::new();
-                    direct::run(agent, &key, &model, thinking, &task, &mut history, &mut |ev: Ev| match ev {
+                    direct::run(agent, &key, &model, thinking, &task, &[], &mut |ev: Ev| match ev {
                         Ev::Say(t) => {
                             println!("{t}");
                             let _ = android::rpc_call(&json!({"cmd": "hud_say", "text": t}), Duration::from_millis(400));
                         }
                         Ev::Tool(line) => {
-                            println!("  · {line}");
-                            let _ = android::rpc_call(&json!({"cmd": "hud_step", "text": line}), Duration::from_millis(400));
+                            println!("  · {}", line.shown);
+                            let _ = android::rpc_call(&json!({"cmd": "hud_step", "text": line.shown}), Duration::from_millis(400));
                         }
                         Ev::ToolError(t) => eprintln!("  ! {t}"),
                         Ev::Report(_) => {}
@@ -258,15 +232,6 @@ pub fn run(args: &[String], help: &str) -> ExitCode {
                     ExitCode::from(1)
                 }
             }
-        }
-        "log" => {
-            let n: usize = rest.first().and_then(|s| s.parse().ok()).unwrap_or(20);
-            let text = std::fs::read_to_string(state::audit_path()).unwrap_or_default();
-            let lines: Vec<&str> = text.lines().collect();
-            for line in &lines[lines.len().saturating_sub(n)..] {
-                println!("{line}");
-            }
-            ExitCode::SUCCESS
         }
         _ => {
             eprintln!("Unknown command '{cmd}'. Run `waldo --help`.");

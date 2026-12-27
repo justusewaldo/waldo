@@ -18,7 +18,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 use std::time::Duration;
 use waldo_runtime::harness::{self, Agent};
-use waldo_runtime::{apps, session, state};
+use waldo_runtime::{apps, history, session, state};
 
 const APP: &str = "/Applications/Waldo.app";
 const BUNDLE: &str = "com.justusewaldo.waldo";
@@ -29,7 +29,7 @@ extern "C" {
 }
 
 pub fn sock_path() -> PathBuf {
-    state::dir().join("waldo.sock")
+    state::run_dir().join("waldo.sock")
 }
 
 /// True when the other end of `stream` is a process of this user.
@@ -56,11 +56,15 @@ pub fn serve() -> ExitCode {
     };
     let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
     let Ok(waldo) = std::env::current_exe() else { return ExitCode::from(1) };
+    session::tidy();
+    history::tidy_daily();
+    session::catch_ends();
     let gone = path.clone();
     std::thread::spawn(move || loop {
-        std::thread::sleep(Duration::from_millis(500));
-        if session::orphaned() {
+        std::thread::sleep(Duration::from_millis(100));
+        if session::orphaned() || session::asked_to_end() {
             let _ = std::fs::remove_file(&gone);
+            session::leave();
             std::process::exit(0);
         }
     });
@@ -82,7 +86,7 @@ pub fn serve() -> ExitCode {
                     let _ = c.wait();
                 });
             }
-            Err(e) => state::audit(json!({ "event": "serve", "state": "could not start a server", "error": e.to_string() })),
+            Err(e) => eprintln!("Could not start a server: {e}"),
         }
     }
     ExitCode::SUCCESS
