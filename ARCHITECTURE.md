@@ -21,7 +21,7 @@ flowchart LR
 | `crates/waldo` | The `waldo` command and the MCP server. The package is `waldo-mcp` |
 | `app` | Waldo.app, and the scripts that build and sign it |
 
-`Cargo.lock` has 12 crates from crates.io. Think twice before you add one.
+`Cargo.lock` has 12 crates from crates.io. Their licenses are in [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md). Think twice before you add one.
 
 ## One task
 
