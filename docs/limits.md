@@ -39,7 +39,7 @@ A key is optional, and its company bills you. For Gemini keys, Waldo asks at US$
 
 ## In use
 
-- He holds your mouse and keyboard while he acts. Esc pauses him, except in a password field, where macOS hides keys. `waldo stop` stops every session, until `waldo play`.
+- He holds your mouse and keyboard while he acts. Esc pauses him, except in a password field, where macOS hides keys. `waldo stop` stops every session, until `waldo play`. After a stop, a scroll or a few dozen characters already on their way can still land.
 - He keeps the Mac unlocked during a task. A pause of ten minutes ends it.
 - "Done" means that the AI stopped. Check the work.
 
@@ -47,6 +47,7 @@ A key is optional, and its company bills you. For Gemini keys, Waldo asks at US$
 
 - macOS older than 26.5.
 - Intel Macs, and free or small AI plans.
+- The hard stop changes in 1.0.0, on a real screen. They pass their tests.
 - By an outside auditor. Before 1.0.0, an AI agent attacked the code.
 
 Linux and Android are experiments with weaker checks.

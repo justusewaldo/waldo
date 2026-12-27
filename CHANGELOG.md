@@ -1,8 +1,6 @@
 # Changelog
 
-## 1.0.0, RELEASE DATE
-
-<!-- RELEASE DAY: put the date in the heading. -->
+## 1.0.0, 2026-12-28
 
 - Waldo.app: type a task and watch him work, on the Claude Code or Antigravity you have. Anyone can read all of the source.
 - **The license changed**, from Apache 2.0 to [PolyForm Noncommercial 1.0.0](LICENSE). Personal use is free. Business use needs a [paid license](COMMERCIAL-LICENSE.md) for each machine. Payments are coming soon, and a version release will announce them. Waldo is now source available, not open source. 0.4.0 and older stay under Apache 2.0.

@@ -6,11 +6,13 @@
 
 ## Install
 
-Paste this into your coding agent:
+[Download Waldo.dmg](https://github.com/justusewaldo/waldo/releases/latest/download/Waldo.dmg), signed and notarized. Drag him to Applications.
+
+Or build it. Paste this into your coding agent:
 
 > Install Waldo from https://github.com/justusewaldo/waldo and follow AGENTS.md.
 
-Or do it yourself:
+Or yourself:
 
 ```sh
 git clone https://github.com/justusewaldo/waldo
@@ -18,7 +20,7 @@ cd waldo
 make app-install
 ```
 
-Needs Apple silicon, macOS 14 or newer, Rust, Xcode command line tools, and Claude Code or Antigravity, signed in. macOS asks you to allow Accessibility and Screen Recording.
+Needs Apple silicon, macOS 14 or newer, and Claude Code or Antigravity, signed in. To build, also Rust and the Xcode command line tools. macOS asks you to allow Accessibility and Screen Recording.
 
 ## Try
 
