@@ -107,6 +107,12 @@ pub(crate) fn build_curl_config(url: &str, headers: &[(&str, String)], body: &Va
     cfg
 }
 
+/// An error in words, without the key. Some providers repeat it when they turn
+/// it down, and these words go on screen, in the history, and in the records.
+pub(crate) fn without_key(said: &str, key: &str) -> String {
+    if key.is_empty() { said.to_string() } else { said.replace(key, "[your key]") }
+}
+
 pub(crate) fn curl_bin() -> &'static str {
     for p in ["/usr/bin/curl", "/data/data/com.termux/files/usr/bin/curl", "/system/bin/curl"] {
         if std::path::Path::new(p).exists() {
@@ -164,7 +170,9 @@ fn traced_post(provider: &str, turn: usize, url: &str, headers: &[(&str, String)
     }
     trace::event("llm.request", json!({ "provider": provider, "turn": turn, "params": params }));
     let t0 = Instant::now();
-    let result = post_json(url, headers, body);
+    // The key is the first header, for every provider.
+    let key = headers.first().map_or("", |(_, v)| v.strip_prefix("Bearer ").unwrap_or(v));
+    let result = post_json(url, headers, body).map_err(|e| without_key(&e, key));
     let ms = t0.elapsed().as_millis() as u64;
     match &result {
         Ok(resp) => {
@@ -902,6 +910,7 @@ mod tests {
         let body = json!({ "text": "hello \"world\"\nnext" });
         let cfg = build_curl_config("https://api.openai.com/v1/chat/completions", &headers, &body);
         assert!(cfg.contains("header = \"Authorization: Bearer sk-\\\"test\\\"\\\\123\""));
+        assert_eq!(without_key("Incorrect API key provided: k-123.", "k-123"), "Incorrect API key provided: [your key].");
         assert!(cfg.contains("data-binary = \"{\\\"text\\\":\\\"hello \\\\\\\"world\\\\\\\"\\\\nnext\\\"}\""));
     }
 

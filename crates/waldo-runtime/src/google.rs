@@ -350,7 +350,7 @@ fn post(ask: &Ask, body: &Value) -> Result<(Reply, Value), Fault> {
         let said = said.trim();
         return Err(Fault::new(Why::Passing, if said.is_empty() { "no connection" } else { said }));
     }
-    read(status, wait, &text)
+    read(status, wait, &text).map_err(|f| Fault { message: crate::direct::without_key(&f.message, ask.key), ..f })
 }
 
 /// Reads a reply: `data:` lines when it went well, plain JSON when it did not.
