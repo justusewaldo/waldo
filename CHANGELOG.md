@@ -4,13 +4,34 @@ Notable changes to Waldo, newest first. The format follows [Keep a Changelog](ht
 
 ## [Unreleased]
 
-Vision first, with the accessibility tree working underneath. The model can act on what it sees in the screenshot, and Waldo still presses through accessibility, so the pointer stays put.
+### Changed
+
+- **The top-left corner stop is off by default.** It ended tasks by accident. The right edge stop stays on, and so does `waldo stop`. To turn the corner on, put a file named `CORNER_ON` in `~/Library/Application Support/Waldo`. `CORNER_OFF` no longer does anything.
+
+## [0.5.0] - 2026-12-10: standalone tools, chaining, and host hooks
+
+### Added
+
+- **`wait` tool.** Polls live app, window title, page URL, element label or role, or window-change state up to `timeout_ms` (default 3000 ms, maximum 15000 ms) without guessing sleeps or moving the pointer.
+- **`run` tool.** Runs an ordered sequence of up to 20 primitive tools inside one call (30 s budget), stopping immediately on the first error, unmet `expect_change`, stop switch, or denied hard stop. Remaining steps are skipped, and `see_on_error` (default `elements`) or `see_on_end` can attach a fresh `see` in the same reply.
+- **`click` batching and `type` coordinates.** `click` accepts `ids` and `labels` arrays to press multiple controls in order in one call. `type` accepts `x` and `y` image pixels so focus, `clear`, text, and `enter` collapse into one call.
+- **`waldo_core::hooks::Hooks` and `tools::ContractMode`.** Embeds `waldo-core` inside richer hosts (overlays, pause and play, tracers, or custom capture) without forking the OS core. `ContractMode::Hybrid` keeps shell+GUI guidance as the default, while `ContractMode::ScreenOnly` supports GUI-only hosts.
+- **`waldo pipe` and `waldo schema`.** `waldo pipe` exposes a persistent JSONL stdin/stdout pipe that keeps `Executor` element ids and woken browser state alive across calls without MCP framing. `waldo schema [--compact|--json] [--hybrid|--screen-only]` prints the tool schemas and contract for agent instruction files.
+- **Configurable stop zones (`state::Zone`).** The top-left corner and outer right edge stop zones can now be toggled independently via `CORNER_OFF` and `EDGE_OFF`.
+- **Exhaust learning and bypass permissions mode.** Learned control ranking, automatic `AXValue` promotion, chunked Unicode typing for long text, bypass mode (`waldo bypass`), and the outer right-edge stop zone.
 
 ### Changed
 
 - **Point, then press.** A click at x,y presses the control under that point through accessibility when it can: buttons, links, menus, checkboxes, and tabs. The pointer stays put and the app can stay in the background. Text fields, steppers, rows, and cells still take a real click.
 - **One call, not two.** When a press changes nothing, `click` clicks with the real pointer in the same call. It never does this after a hard stop, so an approved act is never done twice. When a field does not take a direct `set`, `type` types the text instead.
 - **A lean `see`.** It lists up to 40 controls and text in view. `max` lists more, including what is scrolled away, and `filter` finds one thing.
+
+### Fixed
+
+- **`click` and `type` with `id` now enforce the `app` guard.** Passing `app` refuses if the cached element belongs to another app.
+- **Destructive `"format"` rule no longer catches benign Format menu items.** Replaced bare `"format"` with `"format disk"`, `"format drive"`, `"format volume"`, `"format card"`, `"format partition"`, and `"reformat"` (Disk Utility remains gated app-wide).
+- **`see` checks Screen Recording access explicitly.** Missing permission now returns a clear grant message instead of a silent blank screenshot.
+- **Removed app-specific draft heuristic from `exec.rs`.**
 
 ### Measured
 
@@ -138,7 +159,8 @@ Then restart your Claude Code sessions. A running session keeps the old binary u
 - `os-bar`: a small native window that runs Claude Code tasks.
 - Four hard stops: money, sending as you, passwords and keys, and destructive changes. A stop switch, and a local audit log.
 
-[Unreleased]: https://github.com/justusewaldo/waldo/compare/v0.4.0...HEAD
+[Unreleased]: https://github.com/justusewaldo/waldo/compare/v0.5.0...HEAD
+[0.5.0]: https://github.com/justusewaldo/waldo/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/justusewaldo/waldo/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/justusewaldo/waldo/releases/tag/v0.3.0
 [0.2.0]: https://github.com/Veso-AI-Open-Source/os-control/compare/v0.1.0...v0.2.0

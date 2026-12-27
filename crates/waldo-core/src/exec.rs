@@ -6,10 +6,11 @@ use crate::ax::{self, Element, Node, WalkOpts};
 use crate::exhaust::{self, Exhaust};
 use crate::gate::{self, Act, Answer, Gate, Labeled, Policy, Ticket};
 use crate::geom::{Rect, View};
+use crate::hooks::{ActionHint, ActionKind, Hooks, NoopHooks};
 use crate::input::{self, Button, Chord};
 use crate::screen;
+use crate::state::{self, Zone};
 use crate::verify::{self, Outcome, Way};
-use crate::state;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::thread::sleep;
@@ -57,6 +58,18 @@ another way. Tell the user you have stopped and wait. They resume with `waldo re
     )
 }
 
+const LOCKED: &str = "The Mac is locked. Nothing was done. Do not try to unlock it, and do not try again. Stop, \
+tell the user what is done and what is not, and ask them to unlock the Mac.";
+
+/// Nothing Waldo does can land behind the lock screen.
+fn unlocked(locked: bool) -> Result<(), String> {
+    if locked {
+        Err(LOCKED.into())
+    } else {
+        Ok(())
+    }
+}
+
 const BROWSERS: &[&str] = &[
     "com.apple.safari", "com.google.chrome", "com.brave.browser", "com.microsoft.edgemac",
     "company.thebrowser.browser", "org.mozilla.firefox", "com.vivaldi.vivaldi",
@@ -86,8 +99,10 @@ pub struct Executor {
     gate_timeout: Duration,
     max_edge: f64,
     hide_text: bool,
+    aimed: bool,
     exhaust: Exhaust,
     domains: HashMap<i32, String>,
+    hooks: Box<dyn Hooks>,
 }
 
 fn s<'a>(args: &'a Value, key: &str) -> Option<&'a str> {
@@ -108,8 +123,18 @@ fn in_view(f: &Rect) -> bool {
     f.w >= 3.0 && f.h >= 3.0
 }
 
+fn on_screen(frame: Option<Rect>) -> Option<Rect> {
+    frame.filter(in_view)
+}
+
 /// How many elements `see` lists when not asked for more.
 const LEAN_MAX: usize = 40;
+
+/// Maximum steps allowed inside one `run` call.
+const MAX_RUN_STEPS: usize = 20;
+
+/// Maximum wall-clock duration allowed for one `run` call.
+const MAX_RUN_BUDGET: Duration = Duration::from_secs(30);
 
 /// Picks which elements a `see` lists. `ranks` holds one rank per element, in
 /// tree order: 0 for a control in view, 1 for text in view, 2 for a control
@@ -167,6 +192,10 @@ impl Default for Executor {
 
 impl Executor {
     pub fn new() -> Executor {
+        Self::with_hooks(Box::new(NoopHooks))
+    }
+
+    pub fn with_hooks(hooks: Box<dyn Hooks>) -> Executor {
         let displays = screen::displays();
         let max_edge = std::env::var("WALDO_MAX_EDGE")
             .ok()
@@ -189,20 +218,32 @@ impl Executor {
             gate_timeout: Duration::from_secs(gate_secs),
             max_edge,
             hide_text: false,
+            aimed: false,
             exhaust: Exhaust::load(),
             domains: HashMap::new(),
+            hooks,
         }
+    }
+
+    fn aim(&mut self, hint: ActionHint) -> Result<(), String> {
+        self.hooks.before_action(&hint)?;
+        self.aimed = true;
+        Ok(())
     }
 
     /// Runs one tool and writes one line to the audit log.
     pub fn call(&mut self, tool: &str, args: &Value) -> Output {
         let started = Instant::now();
         self.hide_text = false;
+        self.aimed = false;
+        self.hooks.on_call_start(tool, args);
         let result = self.dispatch(tool, args);
-        let out = match result {
+        let mut out = match result {
             Ok(o) => o,
             Err(e) => Output { text: e, image: None, is_error: true },
         };
+        let elapsed_ms = started.elapsed().as_millis() as u64;
+        self.hooks.on_call_end(tool, args, &mut out, elapsed_ms, self.hide_text, self.aimed);
         let mut logged = args.clone();
         if let Some(text) = logged.get("text").and_then(Value::as_str).map(str::to_string) {
             let count = text.chars().count();
@@ -215,7 +256,7 @@ impl Executor {
             "args": logged,
             "ok": !out.is_error,
             "result": out.text.chars().take(240).collect::<String>(),
-            "ms": started.elapsed().as_millis() as u64,
+            "ms": elapsed_ms,
         }));
         out
     }
@@ -224,6 +265,17 @@ impl Executor {
         if state::stopped() {
             return Err(STOPPED.into());
         }
+        self.hooks.before_dispatch(tool, args)?;
+        if state::stopped() {
+            return Err(STOPPED.into());
+        }
+        match tool {
+            "run" => self.run_chain(args),
+            _ => self.dispatch_primitive(tool, args),
+        }
+    }
+
+    fn dispatch_primitive(&mut self, tool: &str, args: &Value) -> Result<Output, String> {
         match tool {
             "see" => self.see(args),
             "click" => self.click(args),
@@ -232,6 +284,7 @@ impl Executor {
             "scroll" => self.scroll(args),
             "drag" => self.drag(args),
             "app" => self.app(args),
+            "wait" => self.wait_for(args),
             "confirm" => self.confirm(args),
             // Not in the tool list. For `waldo call inspect`, when a control
             // does not show up the way you expect.
@@ -248,12 +301,13 @@ impl Executor {
         if gate::pending() {
             return Err("A question is on screen for the user. Wait for their answer.".into());
         }
+        unlocked(screen::locked())?;
         let (cx, cy) = input::cursor();
-        if (0.0..=3.0).contains(&cx) && (0.0..=3.0).contains(&cy) {
+        if state::zone_on(Zone::Corner) && (0.0..=3.0).contains(&cx) && (0.0..=3.0).contains(&cy) {
             state::stop("the pointer is in the top-left corner");
             return Err(STOPPED.into());
         }
-        if in_right_edge(cx, cy) {
+        if state::zone_on(Zone::Edge) && in_right_edge(cx, cy) {
             state::stop("the pointer is at the right edge");
             return Err(STOPPED.into());
         }
@@ -287,6 +341,15 @@ impl Executor {
             }
         }
         front
+    }
+
+    /// The app to read when none is named. When nothing says which app has the
+    /// keyboard, or a Waldo helper has it, the top window decides. This is
+    /// for looking only: keys and typing need to know for sure.
+    fn front_to_look_at(&self) -> Option<AppInfo> {
+        self.front_or_last()
+            .filter(|a| !a.name.starts_with("waldo-"))
+            .or_else(|| screen::top_app(&screen::windows()).and_then(apps::resolve))
     }
 
     fn domain_for(&self, app: &AppInfo) -> String {
@@ -421,6 +484,7 @@ impl Executor {
         let policy = self.policy.as_ref().map_err(|e| e.clone())?;
         let passes = &mut self.passes;
         let windows = &mut self.windows;
+        let hooks = self.hooks.as_mut();
         let timeout = self.gate_timeout;
         let bypass = state::bypassed();
         gate::admit(policy, act, |hit| {
@@ -455,7 +519,7 @@ impl Executor {
                 summary.push_str(&format!("\nPage: {}", ax::clean(&act.url, 100)));
             }
             summary.push_str(&format!("\nWhy this stops: {}.", hit.why));
-            match gate::ask(hit.gate, &summary, hit.place.as_deref(), timeout) {
+            match gate::ask_with_hooks(hit.gate, &summary, hit.place.as_deref(), timeout, hooks) {
                 Answer::Once => Ok(()),
                 Answer::Minutes(m) => {
                     if let Some(place) = hit.place {
@@ -555,7 +619,7 @@ impl Executor {
         let front = apps::frontmost();
         let app = match self.app_arg(args)? {
             Some(a) => a,
-            None => self.front_or_last().ok_or("could not tell which app is in front")?,
+            None => self.front_to_look_at().ok_or("could not tell which app is in front")?,
         };
         self.exhaust.record_app(&app.name);
         let trusted = ax::trusted();
@@ -591,8 +655,13 @@ impl Executor {
             }
             let (gx, gy) = view.to_screen(v[0], v[1]);
             let rect = Rect { x: gx, y: gy, w: v[2] / view.scale, h: v[3] / view.scale };
-            let (jpeg, w, h) =
-                screen::capture_region(rect, disp.native, self.max_edge, &state::tmp_dir())?;
+            let (jpeg, w, h) = screen::capture_region_with(
+                rect,
+                disp.native,
+                self.max_edge,
+                &state::tmp_dir(),
+                self.hooks.as_mut(),
+            )?;
             return Ok(Output {
                 text: format!(
                     "Close-up of {},{} {}x{}, shown at {w}x{h}. It is for reading only. \
@@ -637,13 +706,14 @@ impl Executor {
             )
         };
 
-        let wins: Vec<screen::WindowInfo> = screen::windows()
-            .into_iter()
-            .filter(|w| {
-                let big = w.frame.w >= 60.0 && w.frame.h >= 40.0;
-                big && (0..25).contains(&w.layer) && w.frame.intersects(&disp.bounds)
-            })
-            .collect();
+        let wins: Vec<screen::WindowInfo> =
+            screen::windows_excluding(self.hooks.ignore_window_owner())
+                .into_iter()
+                .filter(|w| {
+                    let big = w.frame.w >= 60.0 && w.frame.h >= 40.0;
+                    big && (0..25).contains(&w.layer) && w.frame.intersects(&disp.bounds)
+                })
+                .collect();
         if !wins.is_empty() {
             out.push_str("windows on this display, front to back:\n");
             for w in wins.iter().take(10) {
@@ -679,7 +749,7 @@ impl Executor {
                 let known = node.actionable
                     && self
                         .exhaust
-                        .control_hits(&app.name, &domain, &node.short, &node.label)
+                        .control_hits(&app.name, &domain, node.short, &node.label)
                         > 0;
                 match (in_view(&node.frame), node.actionable, known) {
                     (true, true, true) => 0,
@@ -735,7 +805,13 @@ impl Executor {
 
         let mut image = None;
         if want_shot {
-            match screen::capture_display(&disp, view.img_w, view.img_h, &state::tmp_dir()) {
+            match screen::capture_display_with(
+                &disp,
+                view.img_w,
+                view.img_h,
+                &state::tmp_dir(),
+                self.hooks.as_mut(),
+            ) {
                 Ok(jpeg) => image = Some(jpeg),
                 Err(e) => out.push_str(&format!("screenshot: none. {e}\n")),
             }
@@ -852,6 +928,52 @@ impl Executor {
     // ---- click --------------------------------------------------------
 
     fn click(&mut self, args: &Value) -> Result<Output, String> {
+        if let Some(ids) = args.get("ids").and_then(Value::as_array).filter(|a| !a.is_empty()) {
+            let mut lines = Vec::with_capacity(ids.len());
+            for id_val in ids {
+                let mut step_args = args.clone();
+                if let Some(obj) = step_args.as_object_mut() {
+                    obj.remove("ids");
+                    obj.remove("labels");
+                    obj.insert("id".into(), id_val.clone());
+                }
+                if state::stopped() {
+                    return Err(STOPPED.into());
+                }
+                self.hooks.before_dispatch("click", &step_args)?;
+                if state::stopped() {
+                    return Err(STOPPED.into());
+                }
+                let out = self.click_one(&step_args)?;
+                lines.push(out.text);
+            }
+            return done(lines.join("\n"));
+        }
+        if let Some(labels) = args.get("labels").and_then(Value::as_array).filter(|a| !a.is_empty()) {
+            let mut lines = Vec::with_capacity(labels.len());
+            for label_val in labels {
+                let mut step_args = args.clone();
+                if let Some(obj) = step_args.as_object_mut() {
+                    obj.remove("ids");
+                    obj.remove("labels");
+                    obj.insert("label".into(), label_val.clone());
+                }
+                if state::stopped() {
+                    return Err(STOPPED.into());
+                }
+                self.hooks.before_dispatch("click", &step_args)?;
+                if state::stopped() {
+                    return Err(STOPPED.into());
+                }
+                let out = self.click_one(&step_args)?;
+                lines.push(out.text);
+            }
+            return done(lines.join("\n"));
+        }
+        self.click_one(args)
+    }
+
+    fn click_one(&mut self, args: &Value) -> Result<Output, String> {
         self.ready()?;
         let button = match s(args, "button").unwrap_or("left") {
             "left" => Button::Left,
@@ -871,6 +993,16 @@ impl Executor {
         match self.resolve(args)? {
             Target::Node { el, short, label, actionable, pid } => {
                 let app = apps::resolve(pid).ok_or("the app of that element is gone. Call see again.")?;
+                if let Some(id_num) = n(args, "id") {
+                    if let Some(q) = s(args, "app") {
+                        if !apps::matches(&app, q) {
+                            return Err(format!(
+                                "element {} belongs to {}, not {q}. Nothing was clicked.",
+                                id_num as usize, app.name
+                            ));
+                        }
+                    }
+                }
                 let mut act = self.act("click", &app);
                 let (chain, in_control) = ax::label_chain(&el);
                 act.labels = chain.into_iter().map(|l| Labeled { label: l, control: in_control || actionable }).collect();
@@ -880,6 +1012,10 @@ impl Executor {
                 let what = Self::describe_target(&short, &label);
                 let gated = self.would_stop(&act);
                 let t = self.pass_gate(&act, &format!("Click {what}."))?;
+                self.aim(
+                    ActionHint::new(ActionKind::Press, format!("Pressing {what}"))
+                        .on(on_screen(el.frame())),
+                )?;
 
                 // Press through accessibility first. If the press changes
                 // nothing, click with the pointer in this same call, unless the
@@ -893,9 +1029,6 @@ impl Executor {
                             let dom = self.domain_for(&app);
                             self.exhaust.record_app(&app.name);
                             self.exhaust.record_control(&app.name, &dom, &short, &label);
-                            if label.contains("Discard draft") {
-                                self.exhaust.record_field(&app.name, &dom, "textarea", "Message Body", None, Some(true));
-                            }
                             return done(format!("Pressed {what} in {}. Verified: the window changed.", app.name));
                         }
                         if gated {
@@ -931,17 +1064,14 @@ impl Executor {
                     let dom = self.domain_for(&app);
                     self.exhaust.record_app(&app.name);
                     self.exhaust.record_control(&app.name, &dom, &short, &label);
-                    if label.contains("Discard draft") {
-                        self.exhaust.record_field(&app.name, &dom, "textarea", "Message Body", None, Some(true));
-                    }
                 }
                 done(format!("{fallback}Clicked {what} in {} with the mouse. {note}", app.name))
             }
             Target::Point { x, y } => {
-                if (0.0..=3.0).contains(&x) && (0.0..=3.0).contains(&y) {
+                if state::zone_on(Zone::Corner) && (0.0..=3.0).contains(&x) && (0.0..=3.0).contains(&y) {
                     return Err("that point is the stop corner. Pick another point.".into());
                 }
-                if in_right_edge(x, y) {
+                if state::zone_on(Zone::Edge) && in_right_edge(x, y) {
                     return Err("that point is on the right-edge stop zone. Pick another point.".into());
                 }
                 let hit = Element::at_point(x, y);
@@ -965,6 +1095,7 @@ impl Executor {
                 }
                 let gated = self.would_stop(&act);
                 let t = self.pass_gate(&act, &format!("Click {what}."))?;
+                self.aim(ActionHint::new(ActionKind::Press, format!("Pressing {what}")).at(x, y))?;
 
                 // Point, then press: when the control under the point can be
                 // pressed through accessibility, press it. The pointer stays
@@ -1018,10 +1149,55 @@ impl Executor {
         let text = raw.replace("\r\n", "\n");
         let enter = b(args, "enter", false);
         let chars = text.chars().count();
+        let typing_ms = (chars as u64 * 18).clamp(250, 4000);
+        let mut aimed = false;
 
         let target = if Self::has_target(args) { Some(self.resolve(args)?) } else { None };
-        if let Some(Target::Point { .. }) = target {
-            return Err("type takes id or label. Click the point first, then type.".into());
+        let mut point_app: Option<AppInfo> = None;
+        if let Some(Target::Node { pid, .. }) = &target {
+            if let Some(id_num) = n(args, "id") {
+                if let Some(q) = s(args, "app") {
+                    if let Some(app) = apps::resolve(*pid) {
+                        if !apps::matches(&app, q) {
+                            return Err(format!(
+                                "element {} belongs to {}, not {q}. Nothing was typed.",
+                                id_num as usize, app.name
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(Target::Point { x, y }) = target {
+            if state::zone_on(Zone::Corner) && (0.0..=3.0).contains(&x) && (0.0..=3.0).contains(&y) {
+                return Err("that point is the stop corner. Pick another point.".into());
+            }
+            if state::zone_on(Zone::Edge) && in_right_edge(x, y) {
+                return Err("that point is on the right-edge stop zone. Pick another point.".into());
+            }
+            let hit = Element::at_point(x, y);
+            let owner = hit.as_ref().and_then(|h| h.pid()).and_then(apps::resolve);
+            let app = match owner {
+                Some(a) => a,
+                None => apps::frontmost().ok_or("could not tell which app is in front")?,
+            };
+            if let Some(q) = s(args, "app") {
+                if !apps::matches(&app, q) {
+                    return Err(format!("that point is over {}, not {q}. Nothing was typed.", app.name));
+                }
+            }
+            let act = self.act("focus", &app);
+            let ft = self.pass_gate(&act, "Put the focus on the field at that point.")?;
+            self.aim(
+                ActionHint::new(ActionKind::Type, format!("Typing {chars} characters"))
+                    .at(x, y)
+                    .ms(typing_ms),
+            )?;
+            aimed = true;
+            let _ = self.bring_front(&ft, &app);
+            input::click(&ft, x, y, Button::Left, 1, 0);
+            sleep(Duration::from_millis(80));
+            point_app = Some(app);
         }
 
         // A direct set works in the background. When the field does not take
@@ -1048,6 +1224,12 @@ impl Executor {
             self.hide_text = short == "securefield";
             let what = Self::describe_target(short, label);
             let t = self.pass_gate(&act, &format!("Set the text of {what} ({chars} characters)."))?;
+            self.aim(
+                ActionHint::new(ActionKind::Type, format!("Typing into {what}"))
+                    .on(on_screen(el.frame()))
+                    .ms(200),
+            )?;
+            aimed = true;
             el.set_text(&t, "AXValue", &text)?;
             let dom = self.domain_for(&app);
             match el.text("AXValue") {
@@ -1075,6 +1257,14 @@ impl Executor {
             let what = Self::describe_target(short, label);
             let act = self.act("focus", &app);
             let ft = self.pass_gate(&act, &format!("Put the focus on {what}."))?;
+            if !aimed {
+                self.aim(
+                    ActionHint::new(ActionKind::Type, format!("Typing into {what}"))
+                        .on(on_screen(el.frame()))
+                        .ms(typing_ms),
+                )?;
+                aimed = true;
+            }
             self.bring_front(&ft, &app)?;
             let ways: Vec<Way> = vec![
                 ("accessibility focus", Duration::from_millis(250), Box::new(|| el.set_flag(&ft, "AXFocused", true))),
@@ -1112,6 +1302,10 @@ impl Executor {
             if front.pid != *pid {
                 return Err(format!("{} took the focus before typing. Nothing was typed.", front.name));
             }
+        } else if let Some(app) = &point_app {
+            if front.pid != app.pid {
+                return Err(format!("{} took the focus before typing. Nothing was typed.", front.name));
+            }
         } else if let Some(q) = s(args, "app") {
             if !apps::matches(&front, q) {
                 return Err(format!("{} is in front, not {q}. Nothing was typed.", front.name));
@@ -1136,6 +1330,15 @@ impl Executor {
         } else {
             None
         };
+
+        if !aimed {
+            let frame = focused.as_ref().and_then(|f| on_screen(f.frame()));
+            self.aim(
+                ActionHint::new(ActionKind::Type, format!("Typing into {field}"))
+                    .on(frame)
+                    .ms(typing_ms),
+            )?;
+        }
 
         let key = |name: &str| input::parse_chord(name).expect("built-in chord");
         let (t_role, t_label) = match &target {
@@ -1168,12 +1371,16 @@ impl Executor {
         let mut typed = 0usize;
         let mut buf = String::new();
         let still_front = |pid: i32| apps::front_is(pid) == Seen::Yes(());
-        let flush = |buf: &mut String, typed: &mut usize| -> Result<(), String> {
+        let hooks = self.hooks.as_mut();
+        let flush = |hooks: &mut dyn Hooks, buf: &mut String, typed: &mut usize| -> Result<(), String> {
             if buf.is_empty() {
                 return Ok(());
             }
             if state::stopped() {
                 return Err(stopped_after(&format!("{} characters", *typed)));
+            }
+            if let Some(msg) = hooks.check_interrupt(&format!("{} characters", *typed)) {
+                return Err(msg);
             }
             if !still_front(front.pid) {
                 return Err(format!("The focus left {} after {} characters. Typing stopped there.", front.name, *typed));
@@ -1190,7 +1397,13 @@ impl Executor {
         for ch in text.chars() {
             match ch {
                 '\n' | '\t' => {
-                    flush(&mut buf, &mut typed)?;
+                    flush(hooks, &mut buf, &mut typed)?;
+                    if state::stopped() {
+                        return Err(stopped_after(&format!("{typed} characters")));
+                    }
+                    if let Some(msg) = hooks.check_interrupt(&format!("{typed} characters")) {
+                        return Err(msg);
+                    }
                     if !still_front(front.pid) {
                         return Err(format!("The focus left {} after {typed} characters. Typing stopped there.", front.name));
                     }
@@ -1205,14 +1418,20 @@ impl Executor {
                 _ => {
                     buf.push(ch);
                     if buf.chars().count() >= 48 {
-                        flush(&mut buf, &mut typed)?;
+                        flush(hooks, &mut buf, &mut typed)?;
                     }
                 }
             }
         }
-        flush(&mut buf, &mut typed)?;
+        flush(hooks, &mut buf, &mut typed)?;
         if let (true, Some(r)) = (enter, &rt) {
             sleep(Duration::from_millis(40));
+            if state::stopped() {
+                return Err(stopped_after("the text was typed, before Return"));
+            }
+            if let Some(msg) = hooks.check_interrupt("the text was typed, before Return") {
+                return Err(msg);
+            }
             if !still_front(front.pid) {
                 return Err(format!("The focus left {} before Return. The text was typed. Return was not pressed.", front.name));
             }
@@ -1286,6 +1505,13 @@ impl Executor {
                     act.labels = self.default_button(&front);
                 }
                 let t = self.pass_gate(&act, &format!("Press {}.", chord.name))?;
+                if pressed == 0 {
+                    self.aim(ActionHint::new(ActionKind::Key, format!("Pressing {}", names.join(", "))))?;
+                } else if state::stopped() {
+                    return Err(stopped_after(&format!("{pressed} key presses")));
+                } else if let Some(msg) = self.hooks.check_interrupt(&format!("{pressed} key presses")) {
+                    return Err(msg);
+                }
                 if apps::front_is(front.pid) != Seen::Yes(()) {
                     return Err(format!("The focus left {} after {pressed} key presses. The rest were not sent.", front.name));
                 }
@@ -1339,6 +1565,12 @@ impl Executor {
         };
         let act = self.act("scroll", &app);
         let t = self.pass_gate(&act, "Scroll.")?;
+        let way = if dy > 0 { "down" } else if dy < 0 { "up" } else { "sideways" };
+        self.aim(
+            ActionHint::new(ActionKind::Scroll, format!("Scrolling {way} in {}", app.name))
+                .at(x, y)
+                .dy(dy),
+        )?;
         input::move_to(&t, x, y);
         sleep(Duration::from_millis(50));
         input::scroll(&t, dx.clamp(-200, 200), dy.clamp(-200, 200));
@@ -1367,6 +1599,11 @@ impl Executor {
             act.drop_labels = ax::label_chain(&h).0;
         }
         let t = self.pass_gate(&act, "Drag an item and drop it.")?;
+        self.aim(
+            ActionHint::new(ActionKind::Drag, format!("Dragging in {}", app.name))
+                .at(a.0, a.1)
+                .to(z.0, z.1),
+        )?;
         if let Target::Node { .. } = from {
             self.bring_front(&t, &app)?;
         }
@@ -1400,6 +1637,9 @@ impl Executor {
 
     fn app(&mut self, args: &Value) -> Result<Output, String> {
         let action = s(args, "action").ok_or("action is required: list, open, activate, hide, or quit")?;
+        if action != "list" {
+            unlocked(screen::locked())?;
+        }
         match action {
             "list" => {
                 let front = apps::frontmost();
@@ -1414,6 +1654,10 @@ impl Executor {
                 let name = s(args, "name").or_else(|| s(args, "bundle"));
                 let target = s(args, "target");
                 let background = b(args, "background", false);
+                self.aim(ActionHint::new(
+                    ActionKind::App,
+                    format!("Opening {}", name.or(target).unwrap_or("an app")),
+                ))?;
                 apps::open(name, target, background)?;
                 if let Some(q) = name {
                     for _ in 0..40 {
@@ -1431,6 +1675,7 @@ impl Executor {
                 let a = self.one_app(args)?;
                 let act = self.act("app", &a);
                 let t = self.pass_gate(&act, &format!("Bring {} to the front.", a.name))?;
+                self.aim(ActionHint::new(ActionKind::App, format!("Bringing {} to the front", a.name)))?;
                 let by = self.bring_front(&t, &a)?;
                 done(format!("{} is in front. Verified ({by}).", a.name))
             }
@@ -1442,6 +1687,7 @@ impl Executor {
                 keys.verb = "key".into();
                 keys.chord = Some("cmd+h".into());
                 let kt = self.pass_gate(&keys, &format!("Press cmd+h in {}.", a.name))?;
+                self.aim(ActionHint::new(ActionKind::App, format!("Hiding {}", a.name)))?;
                 let cmd_h = input::parse_chord("cmd+h")?;
                 let ways: Vec<Way> = vec![
                     ("accessibility", Duration::from_millis(400), Box::new(|| apps::hide_ax(&t, &a))),
@@ -1479,6 +1725,7 @@ impl Executor {
                 }
                 let act = self.act("app", &a);
                 let t = self.pass_gate(&act, &format!("Quit {}.", a.name))?;
+                self.aim(ActionHint::new(ActionKind::App, format!("Quitting {}", a.name)))?;
                 if apps::quit(&t, a.pid) {
                     done(format!("Asked {} to quit. It may ask to save first.", a.name))
                 } else {
@@ -1566,7 +1813,13 @@ impl Executor {
         if gate::pending() {
             return Err("A question is already on screen for the user. Wait for their answer.".into());
         }
-        match gate::ask(gate, &ax::clean(summary, 500), None, self.gate_timeout) {
+        match gate::ask_with_hooks(
+            gate,
+            &ax::clean(summary, 500),
+            None,
+            self.gate_timeout,
+            self.hooks.as_mut(),
+        ) {
             Answer::Deny => Err(format!("The user said no. {DENIED}")),
             Answer::Stop => Err(STOPPED.into()),
             _ => {
@@ -1575,6 +1828,443 @@ impl Executor {
             }
         }
     }
+
+    // ---- wait ---------------------------------------------------------
+
+    fn wait_for(&mut self, args: &Value) -> Result<Output, String> {
+        let app_q = s(args, "app").map(str::to_string);
+        let want_front = b(args, "front", false);
+        let want_window = s(args, "window").map(str::to_lowercase);
+        let want_url = s(args, "url").map(str::to_lowercase);
+        let want_label = s(args, "label").map(str::to_lowercase);
+        let want_role = s(args, "role").map(str::to_lowercase);
+        let absent = b(args, "absent", false);
+        let want_change = b(args, "change", false);
+        let timeout_ms = n(args, "timeout_ms").map(|v| v as u64).unwrap_or(3000).clamp(100, 15_000);
+
+        let has_any = app_q.is_some()
+            || want_window.is_some()
+            || want_url.is_some()
+            || want_label.is_some()
+            || want_role.is_some()
+            || want_change;
+        if want_front && app_q.is_none() {
+            return Err("wait with front: true also needs app.".into());
+        }
+        if !has_any {
+            return Err("wait needs at least one condition: app, window, url, label, role, or change.".into());
+        }
+        if (want_label.is_some() || want_role.is_some() || want_change) && !ax::trusted() {
+            return Err(ax::error_text(crate::ffi::kAXErrorAPIDisabled));
+        }
+
+        let mut parts = Vec::new();
+        if let Some(a) = &app_q {
+            parts.push(if want_front { format!("{a} in front") } else { format!("app {a}") });
+        }
+        if let Some(w) = &want_window {
+            parts.push(format!("window containing {}", quote(w)));
+        }
+        if let Some(u) = &want_url {
+            parts.push(format!("url containing {}", quote(u)));
+        }
+        if let Some(l) = &want_label {
+            parts.push(format!("label containing {}", quote(l)));
+        }
+        if let Some(r) = &want_role {
+            parts.push(format!("role {r}"));
+        }
+        if want_change {
+            parts.push("window change".into());
+        }
+        let desc = format!("{}{}", if absent { "absence of " } else { "" }, parts.join(", "));
+
+        let initial_digest = if want_change {
+            let app = match &app_q {
+                Some(q) => apps::find(q)?.into_iter().next(),
+                None => self.front_or_last(),
+            };
+            app.map(|a| (a.pid, self.digest(&a, None)))
+        } else {
+            None
+        };
+
+        let started = Instant::now();
+        let deadline = started + Duration::from_millis(timeout_ms);
+        let has_sub = want_window.is_some()
+            || want_url.is_some()
+            || want_label.is_some()
+            || want_role.is_some()
+            || want_change;
+
+        loop {
+            if state::stopped() {
+                return Err(STOPPED.into());
+            }
+            if let Some(msg) = self.hooks.check_interrupt("waiting") {
+                return Err(msg);
+            }
+
+            let matched = self.check_wait_once(
+                app_q.as_deref(),
+                want_front,
+                want_window.as_deref(),
+                want_url.as_deref(),
+                want_label.as_deref(),
+                want_role.as_deref(),
+                absent,
+                has_sub,
+                initial_digest,
+            );
+            if matched {
+                return done(format!(
+                    "Condition met in {} ms ({desc}).",
+                    started.elapsed().as_millis()
+                ));
+            }
+            if Instant::now() >= deadline {
+                let mut state_note = String::new();
+                if let Some(f) = apps::frontmost() {
+                    let (win, url) = self.context(&f);
+                    state_note.push_str(&format!("Front app: {}", f.name));
+                    if !win.is_empty() {
+                        state_note.push_str(&format!(", window: {}", quote(&ax::clean(&win, 60))));
+                    }
+                    if !url.is_empty() {
+                        state_note.push_str(&format!(", page: {}", ax::clean(&url, 100)));
+                    }
+                    state_note.push('.');
+                }
+                return Err(format!(
+                    "Timed out after {timeout_ms} ms waiting for {desc}. {state_note}"
+                )
+                .trim_end()
+                .to_string());
+            }
+            sleep(Duration::from_millis(100));
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn check_wait_once(
+        &mut self,
+        app_q: Option<&str>,
+        want_front: bool,
+        want_window: Option<&str>,
+        want_url: Option<&str>,
+        want_label: Option<&str>,
+        want_role: Option<&str>,
+        absent: bool,
+        has_sub: bool,
+        initial_digest: Option<(i32, u64)>,
+    ) -> bool {
+        let app = match app_q {
+            Some(q) => match apps::find(q).ok().and_then(|v| v.into_iter().next()) {
+                Some(a) => a,
+                None => return absent && !has_sub,
+            },
+            None => match self.front_or_last() {
+                Some(a) => a,
+                None => return false,
+            },
+        };
+        if absent && !has_sub {
+            return if want_front {
+                apps::front_is(app.pid) == Seen::No
+            } else {
+                false
+            };
+        }
+        if want_front && apps::front_is(app.pid) != Seen::Yes(()) {
+            return false;
+        }
+        if !has_sub {
+            if want_front {
+                return true;
+            }
+            // Waiting for an app alone means running with a focusable window (or running if AX disabled).
+            if !ax::trusted() {
+                return true;
+            }
+            let app_el = self.app_element(&app);
+            return ax::focus_window(&app_el).is_some();
+        }
+        if want_window.is_some() || want_url.is_some() {
+            let (win, url) = self.context(&app);
+            if let Some(w) = want_window {
+                let present = win.to_lowercase().contains(w);
+                if present == absent {
+                    return false;
+                }
+            }
+            if let Some(u) = want_url {
+                let present = url.to_lowercase().contains(u);
+                if present == absent {
+                    return false;
+                }
+            }
+        }
+        if want_label.is_some() || want_role.is_some() {
+            let (_, walk) = self.walk_once(&app, true);
+            let present = walk.nodes.iter().any(|node| {
+                let role_ok = want_role.map(|r| node.short == r).unwrap_or(true);
+                let label_ok = want_label
+                    .map(|l| {
+                        node.label.to_lowercase().contains(l)
+                            || node.value.as_deref().is_some_and(|v| v.to_lowercase().contains(l))
+                    })
+                    .unwrap_or(true);
+                role_ok && label_ok
+            });
+            if present == absent {
+                return false;
+            }
+        }
+        if let Some((pid, before)) = initial_digest {
+            let target = if app.pid == pid {
+                app
+            } else if let Some(a) = apps::resolve(pid) {
+                a
+            } else {
+                return true;
+            };
+            let changed = self.digest(&target, None) != before;
+            if changed == absent {
+                return false;
+            }
+        }
+        true
+    }
+
+    // ---- run (fail-fast sequential chain) -----------------------------
+
+    fn run_chain(&mut self, args: &Value) -> Result<Output, String> {
+        let steps = args
+            .get("steps")
+            .and_then(Value::as_array)
+            .ok_or("steps is required: a non-empty array of {tool, args} objects")?;
+        if steps.is_empty() {
+            return Err("steps must contain at least 1 step".into());
+        }
+        if steps.len() > MAX_RUN_STEPS {
+            return Err(format!(
+                "steps has {} items; maximum is {MAX_RUN_STEPS} per run",
+                steps.len()
+            ));
+        }
+        let see_on_end = s(args, "see_on_end").unwrap_or("none");
+        if !matches!(see_on_end, "none" | "elements" | "screenshot") {
+            return Err(format!(
+                "unknown see_on_end \"{see_on_end}\". Use none, elements, or screenshot."
+            ));
+        }
+        let see_on_error = s(args, "see_on_error").unwrap_or("elements");
+        if !matches!(see_on_error, "none" | "elements" | "screenshot") {
+            return Err(format!(
+                "unknown see_on_error \"{see_on_error}\". Use none, elements, or screenshot."
+            ));
+        }
+
+        // Validate every step up front so a typo in step 5 never runs steps 1 to 4.
+        let mut parsed: Vec<(String, Value, bool)> = Vec::with_capacity(steps.len());
+        for (idx, step) in steps.iter().enumerate() {
+            let tool = step
+                .get("tool")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|v| !v.is_empty())
+                .ok_or_else(|| format!("step {} is missing tool", idx + 1))?;
+            if tool == "run" {
+                return Err(format!("step {}: nested run is not allowed", idx + 1));
+            }
+            if !matches!(
+                tool,
+                "see" | "click" | "type" | "key" | "scroll" | "drag" | "app" | "wait" | "confirm"
+            ) {
+                return Err(format!("step {}: unknown tool \"{tool}\"", idx + 1));
+            }
+            let step_args = match step.get("args") {
+                None | Some(Value::Null) => json!({}),
+                Some(v) if v.is_object() => v.clone(),
+                Some(_) => return Err(format!("step {}: args must be an object", idx + 1)),
+            };
+            let expect_change = step
+                .get("expect_change")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            parsed.push((tool.to_string(), step_args, expect_change));
+        }
+
+        let started = Instant::now();
+        let total = parsed.len();
+        let mut lines: Vec<String> = Vec::with_capacity(total + 2);
+        let mut last_image: Option<Vec<u8>> = None;
+        let mut last_app = s(args, "app").map(str::to_string);
+
+        for (idx, (tool, step_args, expect_change)) in parsed.iter().enumerate() {
+            let step_num = idx + 1;
+            if started.elapsed() > MAX_RUN_BUDGET {
+                lines.push(format!(
+                    "{step_num}. [failed] {tool}: run exceeded the {} s wall-clock budget.",
+                    MAX_RUN_BUDGET.as_secs()
+                ));
+                return self.finish_chain_error(lines, step_num, total, see_on_error, last_app.as_deref());
+            }
+            if state::stopped() {
+                lines.push(format!("{step_num}. [failed] {tool}: {STOPPED}"));
+                return self.finish_chain_error(lines, step_num, total, "none", last_app.as_deref());
+            }
+            if let Err(e) = self.hooks.before_dispatch(tool, step_args) {
+                lines.push(format!("{step_num}. [failed] {tool}: {e}"));
+                return self.finish_chain_error(lines, step_num, total, see_on_error, last_app.as_deref());
+            }
+            if let Some(a) = s(step_args, "app").or_else(|| {
+                if tool == "app" {
+                    s(step_args, "name")
+                } else {
+                    None
+                }
+            }) {
+                last_app = Some(a.to_string());
+            }
+
+            let step_t0 = Instant::now();
+            let mut res = self.dispatch_primitive(tool, step_args);
+            if res.as_ref().is_err_and(|e| lines.last().is_some_and(|l| already_changed(l, tool, step_args, e))) {
+                res = done(format!("No further change. The window had already changed in step {idx}."));
+            }
+            let step_ms = step_t0.elapsed().as_millis() as u64;
+            match res {
+                Ok(out) => {
+                    if *expect_change && out.text.contains("No change was seen") {
+                        state::audit(json!({
+                            "event": "run_step",
+                            "step": step_num,
+                            "tool": tool,
+                            "ok": false,
+                            "ms": step_ms,
+                            "result": "expect_change failed",
+                        }));
+                        lines.push(format!(
+                            "{step_num}. [failed] {tool}: expected a visible change, but none was seen. {}",
+                            out.text.trim_end()
+                        ));
+                        return self.finish_chain_error(
+                            lines,
+                            step_num,
+                            total,
+                            see_on_error,
+                            last_app.as_deref(),
+                        );
+                    }
+                    state::audit(json!({
+                        "event": "run_step",
+                        "step": step_num,
+                        "tool": tool,
+                        "ok": !out.is_error,
+                        "ms": step_ms,
+                        "result": out.text.chars().take(160).collect::<String>(),
+                    }));
+                    if out.is_error {
+                        lines.push(format!("{step_num}. [failed] {tool}: {}", out.text.trim_end()));
+                        return self.finish_chain_error(
+                            lines,
+                            step_num,
+                            total,
+                            see_on_error,
+                            last_app.as_deref(),
+                        );
+                    }
+                    if out.image.is_some() {
+                        last_image = out.image;
+                    }
+                    lines.push(format!("{step_num}. [ok] {tool}: {}", out.text.trim_end()));
+                }
+                Err(e) => {
+                    state::audit(json!({
+                        "event": "run_step",
+                        "step": step_num,
+                        "tool": tool,
+                        "ok": false,
+                        "ms": step_ms,
+                        "result": e.chars().take(160).collect::<String>(),
+                    }));
+                    lines.push(format!("{step_num}. [failed] {tool}: {e}"));
+                    return self.finish_chain_error(
+                        lines,
+                        step_num,
+                        total,
+                        see_on_error,
+                        last_app.as_deref(),
+                    );
+                }
+            }
+        }
+
+        let mut text = format!("Completed {total} of {total} steps:\n{}", lines.join("\n"));
+        if see_on_end != "none" && !state::stopped() {
+            let mut see_args = json!({ "screenshot": see_on_end == "screenshot" });
+            if let Some(a) = &last_app {
+                see_args["app"] = json!(a);
+            }
+            if let Ok(snap) = self.see(&see_args) {
+                text.push_str("\n\nAfter run (see):\n");
+                text.push_str(snap.text.trim_end());
+                if snap.image.is_some() {
+                    last_image = snap.image;
+                }
+            }
+        }
+        Ok(Output { text, image: last_image, is_error: false })
+    }
+
+    fn finish_chain_error(
+        &mut self,
+        mut lines: Vec<String>,
+        failed_step: usize,
+        total: usize,
+        see_mode: &str,
+        app: Option<&str>,
+    ) -> Result<Output, String> {
+        if failed_step < total {
+            lines.push(format!(
+                "Skipped steps {} to {total} after step {failed_step} failed.",
+                failed_step + 1
+            ));
+        }
+        let mut text = format!(
+            "Stopped at step {failed_step} of {total}:\n{}",
+            lines.join("\n")
+        );
+        let mut image = None;
+        if see_mode != "none" && !state::stopped() {
+            let mut see_args = json!({ "screenshot": see_mode == "screenshot" });
+            if let Some(a) = app {
+                see_args["app"] = json!(a);
+            }
+            if let Ok(snap) = self.see(&see_args) {
+                text.push_str("\n\nCurrent screen (see):\n");
+                text.push_str(snap.text.trim_end());
+                image = snap.image;
+            }
+        }
+        Ok(Output { text, image, is_error: true })
+    }
+}
+
+/// A `wait` for a change starts to watch once the step before it is over. When
+/// that step has already seen the window change, there may be nothing more to
+/// come, and the wait is over, not failed. Any other condition still has to hold.
+fn already_changed(before: &str, tool: &str, args: &Value, why: &str) -> bool {
+    let only_change = b(args, "change", false)
+        && !b(args, "absent", false)
+        && !b(args, "front", false)
+        && ["window", "url", "label", "role"].iter().all(|k| s(args, k).is_none());
+    tool == "wait"
+        && only_change
+        && why.starts_with("Timed out")
+        && before.contains("Verified: the window changed.")
+        && s(args, "app").is_none_or(|a| before.to_lowercase().contains(&a.to_lowercase()))
 }
 
 /// Pids of this process and the chain of processes that started it.
@@ -1625,4 +2315,165 @@ fn own_ancestors() -> Vec<i32> {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod chain_and_hooks_tests {
+    use super::*;
+    use std::sync::{Arc, Mutex};
+
+    #[derive(Default)]
+    struct Log {
+        starts: Vec<String>,
+        dispatches: Vec<String>,
+        ends: Vec<(String, bool)>,
+    }
+
+    struct RecordingHooks {
+        log: Arc<Mutex<Log>>,
+        fail_on_dispatch: Option<usize>,
+    }
+
+    impl Hooks for RecordingHooks {
+        fn on_call_start(&mut self, tool: &str, _args: &Value) {
+            self.log.lock().unwrap().starts.push(tool.to_string());
+        }
+
+        fn before_dispatch(&mut self, tool: &str, _args: &Value) -> Result<(), String> {
+            let mut l = self.log.lock().unwrap();
+            l.dispatches.push(tool.to_string());
+            let n = l.dispatches.len();
+            if self.fail_on_dispatch == Some(n) {
+                return Err(format!("hook blocked dispatch {n}"));
+            }
+            Ok(())
+        }
+
+        fn on_call_end(
+            &mut self,
+            tool: &str,
+            _args: &Value,
+            out: &mut Output,
+            _elapsed_ms: u64,
+            _hide_text: bool,
+            _aimed: bool,
+        ) {
+            self.log.lock().unwrap().ends.push((tool.to_string(), out.is_error));
+        }
+    }
+
+    fn test_exec(fail_on_dispatch: Option<usize>) -> (Executor, Arc<Mutex<Log>>, std::path::PathBuf) {
+        let home = std::env::temp_dir().join(format!(
+            "waldo-core-exec-test-{}-{}",
+            std::process::id(),
+            state::unix_seconds()
+        ));
+        std::env::set_var("WALDO_HOME", &home);
+        state::resume();
+        let log = Arc::new(Mutex::new(Log::default()));
+        let hooks = RecordingHooks { log: Arc::clone(&log), fail_on_dispatch };
+        (Executor::with_hooks(Box::new(hooks)), log, home)
+    }
+
+    #[test]
+    fn run_validates_all_steps_before_running_any() {
+        let _turn = state::TEST_HOME.lock().unwrap_or_else(|e| e.into_inner());
+        let (mut exec, log, home) = test_exec(None);
+
+        let out = exec.call("run", &json!({ "steps": [] }));
+        assert!(out.is_error && out.text.contains("at least 1"));
+
+        let out = exec.call(
+            "run",
+            &json!({
+                "steps": [
+                    { "tool": "app", "args": { "action": "list" } },
+                    { "tool": "run", "args": { "steps": [] } }
+                ]
+            }),
+        );
+        assert!(out.is_error && out.text.contains("nested run"));
+
+        let out = exec.call(
+            "run",
+            &json!({
+                "steps": [
+                    { "tool": "app", "args": { "action": "list" } },
+                    { "tool": "bogus", "args": {} }
+                ]
+            }),
+        );
+        assert!(out.is_error && out.text.contains("unknown tool"));
+
+        let too_many: Vec<Value> =
+            (0..21).map(|_| json!({ "tool": "app", "args": { "action": "list" } })).collect();
+        let out = exec.call("run", &json!({ "steps": too_many }));
+        assert!(out.is_error && out.text.contains("maximum is 20"));
+
+        // Validation stopped every bad chain before any sub-step dispatched.
+        let l = log.lock().unwrap();
+        assert_eq!(l.dispatches, vec!["run", "run", "run", "run"]);
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn run_fails_fast_and_skips_remaining_steps() {
+        let _turn = state::TEST_HOME.lock().unwrap_or_else(|e| e.into_inner());
+        // Dispatch 1 is "run", dispatch 2 is step 1 ("app"), dispatch 3 is step 2 ("wait").
+        let (mut exec, log, home) = test_exec(Some(3));
+        let out = exec.call(
+            "run",
+            &json!({
+                "steps": [
+                    { "tool": "app", "args": { "action": "list" } },
+                    { "tool": "wait", "args": { "app": "Finder" } },
+                    { "tool": "app", "args": { "action": "list" } }
+                ],
+                "see_on_error": "none"
+            }),
+        );
+        assert!(out.is_error, "chain must report error: {}", out.text);
+        assert!(out.text.contains("1. [ok] app:"));
+        assert!(out.text.contains("2. [failed] wait: hook blocked dispatch 3"));
+        assert!(out.text.contains("Skipped steps 3 to 3"));
+        let l = log.lock().unwrap();
+        assert_eq!(l.starts, vec!["run"]);
+        assert_eq!(l.dispatches, vec!["run", "app", "wait"]);
+        assert_eq!(l.ends, vec![("run".to_string(), true)]);
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn a_locked_mac_is_said_plainly() {
+        assert!(unlocked(false).is_ok());
+        let why = unlocked(true).unwrap_err();
+        assert!(why.starts_with("The Mac is locked. Nothing was done.") && why.contains("ask them to unlock"));
+    }
+
+    #[test]
+    fn a_change_seen_by_the_step_before_ends_the_wait() {
+        let click = "1. [ok] click: Pressed button \"Send\" in Mail. Verified: the window changed.";
+        let late = "Timed out after 3000 ms waiting for app Mail, window change. Front app: Mail.";
+        let args = json!({ "app": "mail", "change": true, "timeout_ms": 3000 });
+        assert!(already_changed(click, "wait", &args, late));
+        assert!(already_changed(click, "wait", &json!({ "change": true }), late));
+
+        let nothing = "1. [ok] click: Pressed button \"Send\" in Mail. No change was seen within half a second. Call see to check.";
+        assert!(!already_changed(nothing, "wait", &args, late), "the click changed nothing, so the wait counts");
+        assert!(!already_changed(click, "wait", &json!({ "app": "Notes", "change": true }), late), "another app");
+        assert!(!already_changed(click, "wait", &json!({ "change": true, "label": "Sent" }), late), "a label has to appear");
+        assert!(!already_changed(click, "wait", &args, STOPPED), "a stop is a stop");
+        assert!(!already_changed(click, "click", &args, late));
+    }
+
+    #[test]
+    fn wait_requires_a_condition() {
+        let _turn = state::TEST_HOME.lock().unwrap_or_else(|e| e.into_inner());
+        let (mut exec, _, home) = test_exec(None);
+        let out = exec.call("wait", &json!({}));
+        assert!(out.is_error && out.text.contains("at least one condition"));
+        let out = exec.call("wait", &json!({ "front": true }));
+        assert!(out.is_error && out.text.contains("also needs app"));
+        let _ = std::fs::remove_dir_all(&home);
+    }
 }

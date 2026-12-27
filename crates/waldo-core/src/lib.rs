@@ -10,6 +10,7 @@
 
 pub mod exhaust;
 pub mod geom;
+pub mod hooks;
 pub mod state;
 pub mod tools;
 

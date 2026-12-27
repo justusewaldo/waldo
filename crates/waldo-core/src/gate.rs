@@ -10,6 +10,7 @@
 
 use crate::cf::Cf;
 use crate::ffi::*;
+use crate::hooks::{GateEvent, Hooks, NoopHooks};
 use crate::input::parse_chord;
 use crate::state;
 use serde::{Deserialize, Serialize};
@@ -152,8 +153,9 @@ impl Default for Policy {
             destructive: Rules {
                 labels: strings(&[
                     "delete", "erase", "remove", "empty trash", "empty bin", "move to trash",
-                    "move to bin", "format", "reset", "factory reset", "uninstall", "discard",
-                    "don't save", "revoke", "deactivate", "close account", "force quit",
+                    "move to bin", "format disk", "format drive", "format volume", "format card",
+                    "format partition", "reformat", "reset", "factory reset", "uninstall",
+                    "discard", "don't save", "revoke", "deactivate", "close account", "force quit",
                     "overwrite", "replace", "shut down", "restart", "log out", "sign out",
                     "turn off filevault", "turn off find my", "clear history",
                     "clear browsing data", "clear data", "clear all", "wipe", "terminate",
@@ -507,23 +509,39 @@ fn ask_with_alert(gate: Gate, summary: &str, place: Option<&str>, timeout: Durat
 
 /// Asks the person and waits. No answer in time is a no.
 pub fn ask(gate: Gate, summary: &str, place: Option<&str>, timeout: Duration) -> Answer {
+    let mut noop = NoopHooks;
+    ask_with_hooks(gate, summary, place, timeout, &mut noop)
+}
+
+/// Asks the person and notifies `hooks` before and after the gate dialog.
+pub fn ask_with_hooks(
+    gate: Gate,
+    summary: &str,
+    place: Option<&str>,
+    timeout: Duration,
+    hooks: &mut dyn Hooks,
+) -> Answer {
     let _ = fs::write(pending_file(), state::unix_seconds().to_string());
+    hooks.on_gate(GateEvent::Opening);
     let answer = match helper() {
         Some(h) => ask_with_panel(&h, gate, summary, place, timeout),
         None => ask_with_alert(gate, summary, place, timeout),
     };
+    hooks.on_gate(GateEvent::Closing);
     let _ = fs::remove_file(pending_file());
+    let answered = match answer {
+        Answer::Deny => "deny",
+        Answer::Once => "once",
+        Answer::Minutes(_) => "minutes",
+        Answer::Stop => "stop",
+    };
+    hooks.on_gate(GateEvent::Answered { gate: gate.id(), summary, place, answer: answered });
     state::audit(json!({
         "event": "gate",
         "gate": gate.id(),
         "summary": summary,
         "place": place,
-        "answer": match answer {
-            Answer::Deny => "deny",
-            Answer::Once => "once",
-            Answer::Minutes(_) => "minutes",
-            Answer::Stop => "stop",
-        },
+        "answer": answered,
     }));
     if answer == Answer::Stop {
         state::stop("stopped from a gate dialog");
@@ -589,9 +607,11 @@ mod tests {
 
     #[test]
     fn plain_buttons_pass() {
-        for label in ["OK", "Cancel", "Next", "Open", "Save", "7", "Search", "Back", "Sign in"] {
+        for label in ["OK", "Cancel", "Next", "Open", "Save", "7", "Search", "Back", "Sign in", "Format"] {
             assert_eq!(gate_of(&click(label)), None, "{label}");
         }
+        assert_eq!(gate_of(&click("Format Disk")), Some(Gate::Destructive));
+        assert_eq!(gate_of(&click("Reformat")), Some(Gate::Destructive));
     }
 
     #[test]

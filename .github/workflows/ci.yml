@@ -54,7 +54,7 @@ jobs:
             | ./target/debug/waldo-mcp > replies.jsonl
           cat replies.jsonl
           grep -q '"serverInfo":{"name":"waldo"' replies.jsonl
-          test "$(grep -o '"inputSchema"' replies.jsonl | wc -l)" -eq 8
+          test "$(grep -o '"inputSchema"' replies.jsonl | wc -l)" -eq 10
           grep -q 'runs on macOS only' replies.jsonl
       - name: The Docker image directories use
         run: |

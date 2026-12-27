@@ -13,6 +13,8 @@ const HELP: &str = "\
 waldo: hands for every AI on this Mac
 
   waldo mcp                 Run as an MCP server on stdio. Your agent starts this.
+  waldo pipe                Run a persistent JSONL tool pipe on stdin and stdout.
+  waldo schema [--compact]  Print the tool schemas and contract (JSON or compact text).
   waldo status              Show grants, displays, the app in front, and the stop switch.
   waldo grant               Ask macOS for the grants and open the right Settings panes.
   waldo bypass [on|off]     Turn bypass permissions mode on or off across sessions.
@@ -24,13 +26,17 @@ waldo: hands for every AI on this Mac
   waldo log [N]             Print the last N lines of the audit log. Default 20.
   waldo windows             List the windows on screen with their ids.
 
-Stop gesture: push the pointer into the top-left corner of the main display.";
+Stop gesture: push the pointer against the outer right edge. The top-left corner
+stops Waldo too, once a file named CORNER_ON is in Waldo's folder.";
 
 fn main() -> ExitCode {
     waldo_mcp::quiet_sigpipe();
     let args: Vec<String> = std::env::args().skip(1).collect();
-    if args.first().map(String::as_str) == Some("mcp") {
-        return waldo_mcp::mcp::main();
+    match args.first().map(String::as_str) {
+        Some("mcp") => return waldo_mcp::mcp::main(),
+        Some("pipe") => return waldo_mcp::pipe::main(),
+        Some("schema") => return waldo_mcp::schema::main(&args[1..]),
+        _ => {}
     }
     run(&args)
 }

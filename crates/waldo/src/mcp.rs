@@ -2,7 +2,7 @@
 
 use base64::Engine;
 use waldo_core::exec::{Executor, Output};
-use waldo_core::tools;
+use waldo_core::tools::{self, ContractMode};
 use serde_json::{json, Value};
 use std::io::{self, BufRead, Write};
 use std::process::ExitCode;
@@ -30,11 +30,12 @@ pub fn handle(exec: &mut Executor, msg: &Value) -> Option<Value> {
         "initialize" => {
             let asked = params.get("protocolVersion").and_then(Value::as_str).unwrap_or("");
             let version = if VERSIONS.contains(&asked) { asked } else { VERSIONS[0] };
+            let mode = ContractMode::from_env();
             Ok(json!({
                 "protocolVersion": version,
                 "capabilities": { "tools": {} },
                 "serverInfo": { "name": "waldo", "version": env!("CARGO_PKG_VERSION") },
-                "instructions": tools::INSTRUCTIONS,
+                "instructions": tools::instructions(mode),
             }))
         }
         "ping" => Ok(json!({})),
@@ -121,7 +122,7 @@ mod tests {
     fn tools_list_and_unknown_methods() {
         let mut e = exec();
         let r = handle(&mut e, &json!({"jsonrpc":"2.0","id":3,"method":"tools/list"})).unwrap();
-        assert_eq!(r["result"]["tools"].as_array().unwrap().len(), 8);
+        assert_eq!(r["result"]["tools"].as_array().unwrap().len(), 10);
         let r = handle(&mut e, &json!({"jsonrpc":"2.0","id":4,"method":"resources/list"})).unwrap();
         assert_eq!(r["error"]["code"], -32601);
     }

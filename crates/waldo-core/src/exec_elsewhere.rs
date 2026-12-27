@@ -21,6 +21,10 @@ impl Executor {
         Executor
     }
 
+    pub fn with_hooks(_hooks: Box<dyn crate::hooks::Hooks>) -> Executor {
+        Executor
+    }
+
     /// Every tool, known or not, answers the same: Waldo needs a Mac.
     pub fn call(&mut self, _tool: &str, _args: &Value) -> Output {
         Output { text: crate::MACOS_ONLY.to_string(), image: None, is_error: true }

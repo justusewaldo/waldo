@@ -261,6 +261,7 @@ extern "C" {
     pub fn CGDisplayCopyDisplayMode(display: u32) -> *const c_void;
     pub fn CGDisplayModeGetPixelWidth(mode: *const c_void) -> usize;
     pub fn CGDisplayModeRelease(mode: *const c_void);
+    pub fn CGSessionCopyCurrentDictionary() -> CFDictionaryRef;
     pub fn CGWindowListCopyWindowInfo(option: u32, relativeToWindow: u32) -> CFArrayRef;
 }
 

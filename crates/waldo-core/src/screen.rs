@@ -3,6 +3,7 @@
 use crate::cf::Cf;
 use crate::ffi::*;
 use crate::geom::Rect;
+use crate::hooks::{CaptureReq, Hooks, NoopHooks};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -76,6 +77,12 @@ pub struct WindowInfo {
 
 /// On-screen windows, front to back. Titles need the Screen Recording grant.
 pub fn windows() -> Vec<WindowInfo> {
+    windows_excluding(None)
+}
+
+/// On-screen windows, front to back, optionally omitting one owner name
+/// (such as a host's overlay process).
+pub fn windows_excluding(ignore_owner: Option<&str>) -> Vec<WindowInfo> {
     let raw = unsafe {
         CGWindowListCopyWindowInfo(
             kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements,
@@ -98,16 +105,37 @@ pub fn windows() -> Vec<WindowInfo> {
         if num("kCGWindowAlpha").unwrap_or(1.0) <= 0.0 {
             continue;
         }
+        let app = text("kCGWindowOwnerName");
+        if ignore_owner.is_some_and(|name| app == name) {
+            continue;
+        }
         out.push(WindowInfo {
             id: num("kCGWindowNumber").unwrap_or(0.0) as u32,
             pid: num("kCGWindowOwnerPID").unwrap_or(0.0) as i32,
-            app: text("kCGWindowOwnerName"),
+            app,
             title: text("kCGWindowName"),
             frame,
             layer: num("kCGWindowLayer").unwrap_or(0.0) as i64,
         });
     }
     out
+}
+
+/// True while the lock screen covers this person's session.
+pub fn locked() -> bool {
+    Cf::owned(unsafe { CGSessionCopyCurrentDictionary() }).is_some_and(|d| locked_in(&d))
+}
+
+fn locked_in(session: &Cf) -> bool {
+    session.dict_get("CGSSessionScreenIsLocked").and_then(|v| v.to_bool()).unwrap_or(false)
+}
+
+/// The process whose ordinary window is on top. `list` is front to back.
+/// Waldo's own helpers, menus, panels, and slivers do not count.
+pub fn top_app(list: &[WindowInfo]) -> Option<i32> {
+    list.iter()
+        .find(|w| w.layer == 0 && !w.app.starts_with("waldo-") && w.frame.w >= 60.0 && w.frame.h >= 40.0)
+        .map(|w| w.pid)
 }
 
 static SEQ: AtomicU64 = AtomicU64::new(0);
@@ -137,24 +165,54 @@ fn resize(src: &Path, dst: &Path, w: u32, h: u32) -> Result<(), String> {
         .arg(dst))
 }
 
+const NO_SCREEN_GRANT: &str =
+    "Screen Recording is not granted to the app that runs this tool. Run `waldo grant`.";
+
 fn grant_hint(err: String) -> String {
-    if can_capture() {
-        format!("screenshot failed: {err}")
+    if err == NO_SCREEN_GRANT || !can_capture() {
+        NO_SCREEN_GRANT.into()
     } else {
-        "Screen Recording is not granted to the app that runs this tool. Run `waldo grant`.".into()
+        format!("screenshot failed: {err}")
     }
 }
 
 /// One display as a JPEG of exactly `w` by `h` pixels, pointer included.
-#[allow(clippy::disallowed_methods)] // screenshots come from screencapture; output is an image file
 pub fn capture_display(d: &Display, w: u32, h: u32, dir: &Path) -> Result<Vec<u8>, String> {
+    let mut noop = NoopHooks;
+    capture_display_with(d, w, h, dir, &mut noop)
+}
+
+/// One display as a JPEG, giving `hooks` first chance to capture it.
+#[allow(clippy::disallowed_methods)] // screenshots come from screencapture; output is an image file
+pub fn capture_display_with(
+    d: &Display,
+    w: u32,
+    h: u32,
+    dir: &Path,
+    hooks: &mut dyn Hooks,
+) -> Result<Vec<u8>, String> {
     let raw = temp_path(dir, "raw");
     let small = temp_path(dir, "out");
-    let shot = run(Command::new("/usr/sbin/screencapture")
-        .args(["-x", "-C", "-t", "jpg"])
-        .arg(format!("-D{}", d.index))
-        .arg(&raw));
-    let result = shot.and_then(|_| resize(&raw, &small, w, h)).and_then(|_| {
+    let req = CaptureReq {
+        display: d.id,
+        rect: None,
+        width: w,
+        height: h,
+        cursor: true,
+        path: small.clone(),
+    };
+    let mut usual = || -> Result<(), String> {
+        if !can_capture() {
+            return Err(NO_SCREEN_GRANT.into());
+        }
+        run(Command::new("/usr/sbin/screencapture")
+            .args(["-x", "-C", "-t", "jpg"])
+            .arg(format!("-D{}", d.index))
+            .arg(&raw))
+        .and_then(|_| resize(&raw, &small, w, h))
+    };
+    let shot = hooks.capture_screen(&req, &mut usual).unwrap_or_else(usual);
+    let result = shot.and_then(|_| {
         std::fs::read(&small).map_err(|e| format!("could not read the screenshot: {e}"))
     });
     let _ = std::fs::remove_file(&raw);
@@ -164,26 +222,103 @@ pub fn capture_display(d: &Display, w: u32, h: u32, dir: &Path) -> Result<Vec<u8
 
 /// A rectangle of the screen at full detail, for reading small text.
 /// `rect` is in global screen points. Returns the JPEG and its pixel size.
-#[allow(clippy::disallowed_methods)] // screenshots come from screencapture; output is an image file
 pub fn capture_region(
     rect: Rect,
     native: f64,
     max_edge: f64,
     dir: &Path,
 ) -> Result<(Vec<u8>, u32, u32), String> {
+    let mut noop = NoopHooks;
+    capture_region_with(rect, native, max_edge, dir, &mut noop)
+}
+
+/// A rectangle of the screen at full detail, giving `hooks` first chance to capture it.
+#[allow(clippy::disallowed_methods)] // screenshots come from screencapture; output is an image file
+pub fn capture_region_with(
+    rect: Rect,
+    native: f64,
+    max_edge: f64,
+    dir: &Path,
+    hooks: &mut dyn Hooks,
+) -> Result<(Vec<u8>, u32, u32), String> {
     let raw = temp_path(dir, "raw");
     let small = temp_path(dir, "out");
     let long = (rect.w.max(rect.h) * native).max(1.0);
     let k = (max_edge / long).min(1.0) * native;
     let (w, h) = ((rect.w * k).round().max(1.0) as u32, (rect.h * k).round().max(1.0) as u32);
-    let shot = run(Command::new("/usr/sbin/screencapture")
-        .args(["-x", "-t", "jpg", "-R"])
-        .arg(format!("{},{},{},{}", rect.x, rect.y, rect.w, rect.h))
-        .arg(&raw));
-    let result = shot.and_then(|_| resize(&raw, &small, w, h)).and_then(|_| {
+    let d = display_at(&displays(), rect.x + rect.w / 2.0, rect.y + rect.h / 2.0);
+    let inside = Rect { x: rect.x - d.bounds.x, y: rect.y - d.bounds.y, w: rect.w, h: rect.h };
+    let req = CaptureReq {
+        display: d.id,
+        rect: Some(inside),
+        width: w,
+        height: h,
+        cursor: false,
+        path: small.clone(),
+    };
+    let mut usual = || -> Result<(), String> {
+        if !can_capture() {
+            return Err(NO_SCREEN_GRANT.into());
+        }
+        run(Command::new("/usr/sbin/screencapture")
+            .args(["-x", "-t", "jpg", "-R"])
+            .arg(format!("{},{},{},{}", rect.x, rect.y, rect.w, rect.h))
+            .arg(&raw))
+        .and_then(|_| resize(&raw, &small, w, h))
+    };
+    let shot = hooks.capture_screen(&req, &mut usual).unwrap_or_else(usual);
+    let result = shot.and_then(|_| {
         std::fs::read(&small).map_err(|e| format!("could not read the screenshot: {e}"))
     });
     let _ = std::fs::remove_file(&raw);
     let _ = std::fs::remove_file(&small);
     result.map(|bytes| (bytes, w, h)).map_err(grant_hint)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::ffi::c_void;
+
+    #[test]
+    fn a_session_is_locked_only_when_it_says_so() {
+        let session = |key: &str, value: bool| {
+            let key = Cf::string(key);
+            let d = unsafe {
+                CFDictionaryCreate(
+                    kCFAllocatorDefault,
+                    [key.as_ptr()].as_ptr(),
+                    [if value { kCFBooleanTrue } else { kCFBooleanFalse }].as_ptr(),
+                    1,
+                    &kCFTypeDictionaryKeyCallBacks as *const c_void,
+                    &kCFTypeDictionaryValueCallBacks as *const c_void,
+                )
+            };
+            Cf::owned(d).unwrap()
+        };
+        assert!(locked_in(&session("CGSSessionScreenIsLocked", true)));
+        assert!(!locked_in(&session("CGSSessionScreenIsLocked", false)));
+        assert!(!locked_in(&session("kCGSSessionOnConsoleKey", true)), "an unlocked session has no such key");
+    }
+
+    #[test]
+    fn the_top_app_owns_the_first_ordinary_window() {
+        let w = |pid: i32, app: &str, layer: i64, side: f64| WindowInfo {
+            id: pid as u32,
+            pid,
+            app: app.into(),
+            title: String::new(),
+            frame: Rect { x: 0.0, y: 0.0, w: side, h: side },
+            layer,
+        };
+        let list = [
+            w(1, "waldo-overlay", 0, 900.0),
+            w(2, "Control Center", 25, 300.0),
+            w(3, "Notes", 0, 10.0),
+            w(4, "Notes", 0, 500.0),
+            w(5, "Mail", 0, 500.0),
+        ];
+        assert_eq!(top_app(&list), Some(4));
+        assert_eq!(top_app(&list[..3]), None);
+    }
 }

@@ -3,7 +3,7 @@
   "name": "io.github.justusewaldo/waldo",
   "title": "Waldo",
   "description": "Hands for any AI agent on macOS. Asks you first before money, messages, passwords, or deletes.",
-  "version": "0.4.0",
+  "version": "1.0.0",
   "websiteUrl": "https://justusewaldo.com",
   "repository": {
     "url": "https://github.com/justusewaldo/waldo",
@@ -21,7 +21,7 @@
     {
       "registryType": "cargo",
       "identifier": "waldo-mcp",
-      "version": "0.4.0",
+      "version": "1.0.0",
       "transport": {
         "type": "stdio"
       }

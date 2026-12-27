@@ -37,7 +37,7 @@ Waldo is the pair of hands any AI can borrow. He sees every window, presses ever
 
 Four kinds of act always stop and ask you first: money, sending as you, passwords, and destructive changes. The agent cannot give its own yes. The panel takes no keys, and it refuses any click that did not come from your own mouse.
 
-> **New in 0.4.0:** install with `cargo install waldo-mcp`. OS Control became Waldo in 0.3.0. See the [changelog](CHANGELOG.md).
+> **New in 0.5.0:** `wait` and fail-fast `run` chaining, `click` batching, `type` at `x,y`, `waldo pipe`, `waldo schema`, and embeddable `Hooks` in `waldo-core`. Install with `cargo install waldo-mcp`. See the [changelog](CHANGELOG.md).
 
 > This hands an AI model the controls of your Mac. Read [Limits](#limits) before you turn it on.
 
@@ -141,17 +141,19 @@ Checking costs about 90 ms on a click that changes something, and up to 0.6 s be
 | Tool | What it does |
 |---|---|
 | `see` | Returns a screenshot and a short list of the controls in view, with ids. Works on apps in the background. `zoom` gives a close-up for small text. |
-| `click` | Clicks by id, label, or x,y from the screenshot. Either way it presses the control with no pointer movement when it can. If a press changes nothing, it clicks with the real pointer in the same call, but never repeats an act that passed a hard stop. Says whether the window changed. |
-| `type` | Types into the focused field, or focuses a field first and checks that the focus landed. Says when the field already held text, and reads it back. It can also set a field's text with no key presses, and types it instead when the field does not take it. |
+| `click` | Clicks one control or a sequence (`ids`, `labels`), by id, label, or x,y from the screenshot. Either way it presses each control with no pointer movement when it can. If a press changes nothing, it clicks with the real pointer in the same call, but never repeats an act that passed a hard stop. Says whether the window changed. |
+| `type` | Types into the focused field, or focuses a field first by id, label, or x,y and checks that the focus landed. Says when the field already held text, and reads it back. It can also set a field's text with no key presses, and types it instead when the field does not take it. |
 | `key` | Presses keys such as `cmd+s`. |
 | `scroll` | Scrolls by lines. Passes the gate like every other act. |
 | `drag` | Presses on one thing and releases on another. |
 | `app` | Lists, opens, raises, hides, and quits apps. Raise and hide check the result, and try the next way when macOS ignores one. |
+| `wait` | Polls live app, window title, page URL, element label or role, or window-change state up to `timeout_ms` without guessing sleeps. |
+| `run` | Runs an ordered sequence of up to 20 primitive tools in one call. Stops at the first failure, unmet change check, pause, stop switch, or denied hard stop, and can attach a fresh `see` on error or completion. |
 | `confirm` | Asks you for a yes before a hard stop. |
 
 Keys and typed text go to the app in front. Each of those tools takes an `app` guard and refuses if another app is there. Typing stops part way if the focus moves.
 
-The same tools work from a shell: `waldo call see '{"app":"Safari"}'`. Run `waldo` with no arguments for the full list of commands.
+The same tools work from a shell (`waldo call see '{"app":"Safari"}'`), a persistent JSONL pipe (`waldo pipe`), or embedded in Rust via `waldo-core`. Run `waldo schema --compact` to print the compact tool summary, or `waldo` with no arguments for all commands.
 
 ## Hard stops
 
@@ -208,7 +210,7 @@ Every tool call and every gate answer is one line in `~/Library/Application Supp
 - **The grants belong to your terminal.** A bar you open from the Dock would need its own grants and a signed app bundle. That is not built.
 - **It has run on Apple silicon only,** on macOS 26.5 and macOS 27. Intel Macs and older systems are untried.
 - **Built but not yet tried live:** double click, position clicks on a second display, the corner gesture, and steering a session from a phone.
-- **A missing Screen Recording grant is silent.** `see` returns a black screenshot and no window names, without saying why. The control list still works.
+- **A missing Screen Recording grant blocks screenshots.** `see` reports clearly that Screen Recording is missing instead of returning a blank screenshot. The control list still works.
 
 ## Layout
 

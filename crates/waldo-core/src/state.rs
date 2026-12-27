@@ -16,7 +16,14 @@ pub fn dir() -> PathBuf {
         Some(p) if !p.is_empty() => PathBuf::from(p),
         _ => {
             let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
-            home.join("Library/Application Support/Waldo")
+            #[cfg(target_os = "macos")]
+            {
+                home.join("Library/Application Support/Waldo")
+            }
+            #[cfg(not(target_os = "macos"))]
+            {
+                home.join(".waldo")
+            }
         }
     };
     if !base.exists() {
@@ -122,6 +129,76 @@ pub fn set_bypass(on: bool, reason: &str) -> bool {
     }
 }
 
+/// A pointer stop zone, switched on or off across sessions. The right edge
+/// starts on. The corner starts off, because a hand on its way to the Apple
+/// menu would end a task by accident.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Zone {
+    /// The top-left hot corner of the main display.
+    Corner,
+    /// The outer right edge of the displays.
+    Edge,
+}
+
+impl Zone {
+    pub fn parse(word: &str) -> Option<Zone> {
+        match word.trim().to_lowercase().as_str() {
+            "corner" | "hot-corner" | "hotcorner" | "top-left" | "topleft" => Some(Zone::Corner),
+            "edge" | "right-edge" | "rightedge" | "right" => Some(Zone::Edge),
+            _ => None,
+        }
+    }
+
+    pub fn id(self) -> &'static str {
+        match self {
+            Zone::Corner => "corner",
+            Zone::Edge => "edge",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Zone::Corner => "Top-left corner stop",
+            Zone::Edge => "Right edge stop",
+        }
+    }
+
+    /// The switch: a file that turns the corner on, or the edge off. With no
+    /// file, each zone is as it starts.
+    fn switch(self) -> (PathBuf, bool) {
+        match self {
+            Zone::Corner => (dir().join("CORNER_ON"), true),
+            Zone::Edge => (dir().join("EDGE_OFF"), false),
+        }
+    }
+}
+
+/// True when pushing the pointer into this zone stops Waldo.
+pub fn zone_on(zone: Zone) -> bool {
+    let (file, on_with_file) = zone.switch();
+    file.exists() == on_with_file
+}
+
+/// Turns a stop zone on or off across sessions. Returns true if it changed.
+pub fn set_zone(zone: Zone, on: bool, reason: &str) -> bool {
+    let was = zone_on(zone);
+    let (file, on_with_file) = zone.switch();
+    if on == on_with_file {
+        throw(&file, reason);
+    } else {
+        let _ = fs::remove_file(&file);
+    }
+    if was != on {
+        audit(json!({
+            "event": "stop-zone",
+            "zone": zone.id(),
+            "state": if on { "on" } else { "off" },
+            "reason": reason
+        }));
+    }
+    was != on
+}
+
 pub fn audit_path() -> PathBuf {
     dir().join("audit.jsonl")
 }
@@ -165,11 +242,15 @@ pub fn format_utc(secs: u64) -> String {
 }
 
 #[cfg(test)]
+pub(crate) static TEST_HOME: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn stop_resume_and_bypass_switches_work() {
+    fn stop_resume_bypass_and_zones_work() {
+        let _turn = TEST_HOME.lock().unwrap_or_else(|e| e.into_inner());
         let home = std::env::temp_dir().join(format!("waldo-core-state-{}", std::process::id()));
         std::env::set_var("WALDO_HOME", &home);
         resume();
@@ -185,6 +266,19 @@ mod tests {
         assert!(bypassed_with(|_| Some("1".into()), false));
         assert!(set_bypass(false, "a test"));
         assert!(!bypassed());
+        assert!(!zone_on(Zone::Corner) && zone_on(Zone::Edge));
+        assert!(!set_zone(Zone::Corner, false, "a test"));
+        assert!(set_zone(Zone::Corner, true, "a test"));
+        assert!(zone_on(Zone::Corner) && zone_on(Zone::Edge));
+        assert!(set_zone(Zone::Corner, false, "a test"));
+        assert!(!zone_on(Zone::Corner));
+        assert!(set_zone(Zone::Edge, false, "a test"));
+        assert!(!zone_on(Zone::Edge));
+        assert!(set_zone(Zone::Edge, true, "a test"));
+        assert!(zone_on(Zone::Edge));
+        assert_eq!(Zone::parse("top-left"), Some(Zone::Corner));
+        assert_eq!(Zone::parse("right-edge"), Some(Zone::Edge));
+        assert_eq!(Zone::parse("bottom"), None);
         let _ = fs::remove_dir_all(&home);
     }
 

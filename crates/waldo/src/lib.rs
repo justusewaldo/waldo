@@ -8,6 +8,8 @@
 //! The tools themselves live in the `waldo-core` crate.
 
 pub mod mcp;
+pub mod pipe;
+pub mod schema;
 
 /// Exit quietly when the reader of our output goes away, as when the output
 /// is piped to `head`. 13 is SIGPIPE and 0 is the default action.
