@@ -64,6 +64,8 @@ cp "$OUT/release/waldo" "$APP/Contents/Helpers/waldo"
 
 sed "s/VERSION/$VERSION/g; s/ARCH/$ARCH/g" app/Info.plist > "$APP/Contents/Info.plist"
 cp app/AppIcon.icns app/MenuIcon.png app/MenuIcon@2x.png "$APP/Contents/Resources/"
+# The licenses ask to travel with every copy. A missing file ends the build.
+cp LICENSE NOTICE COMMERCIAL-LICENSE.md THIRD-PARTY-NOTICES.md "$APP/Contents/Resources/"
 
 echo "Signing"
 # WALDO_SIGN names an identity, such as a Developer ID. Without it, the
