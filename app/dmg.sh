@@ -94,7 +94,12 @@ fi
 "$MNT/Waldo.app/Contents/Helpers/waldo" --help > /dev/null
 "$MNT/Waldo.app/Contents/Helpers/waldo" schema --compact > /dev/null
 "$MNT/Waldo.app/Contents/Helpers/waldo-overlay" --selftest
-hdiutil detach "$MNT" -quiet
+# The disk can stay busy for a moment after a program on it ends.
+for try in 1 2 3 4 5 6; do
+    if hdiutil detach "$MNT" -quiet; then break; fi
+    [ "$try" -lt 6 ] || fail "The test disk did not let go."
+    sleep 2
+done
 
 VERSION=$(plutil -extract CFBundleShortVersionString raw "$APP/Contents/Info.plist")
 echo "Built $DMG: Waldo $VERSION, Apple silicon, macOS $MIN or newer"
