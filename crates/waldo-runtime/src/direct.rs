@@ -495,14 +495,18 @@ fn prune_google(contents: &mut [Value]) {
 fn may_spend(used: f64, limit: &mut f64, host: &mut dyn Host) -> Result<(), String> {
     let s = spend::load();
     if s.over() {
-        return Err(format!("Waldo has reached his limit for the month: {}. Raise it with waldo budget, or switch to Claude Code or Antigravity with the login you already have.", s.line()));
+        return Err(format!(
+            "Waldo stopped at his own limit for your Gemini key: {}. This is Waldo's count, not Google's bill. Raise it with `waldo budget {:.0}`, or switch to Claude Code or Antigravity with the login you already have.",
+            s.line(),
+            (s.month_limit * 2.0).max(10.0)
+        ));
     }
     if *limit <= 0.0 || used < *limit {
         return Ok(());
     }
     let card = json!({
         "kind": "decision",
-        "question": format!("This job has used about {}. Carry on?", spend::dollars(used)),
+        "question": format!("This job has used about {} on your Gemini key. Carry on?", spend::dollars(used)),
         "options": ["Carry on", "Stop here"],
         "safe": 1,
         "seconds": job::DECIDE_SECONDS * 5,
@@ -512,7 +516,7 @@ fn may_spend(used: f64, limit: &mut f64, host: &mut dyn Host) -> Result<(), Stri
             *limit += s.job_limit.max(0.5);
             Ok(())
         }
-        _ => Err(format!("This job reached its limit of {}, so Waldo stopped. The job is not finished.", spend::dollars(*limit))),
+        _ => Err(format!("This job reached Waldo's limit of {} for one job, so he stopped. The job is not finished. `waldo budget --job N` changes the limit.", spend::dollars(*limit))),
     }
 }
 
@@ -933,7 +937,7 @@ mod tests {
         assert!(may_spend(3.1, &mut limit, &mut Says(Heard::Silence)).unwrap_err().contains("not finished"));
         assert!(may_spend(3.1, &mut limit, &mut Says(Heard::Said(json!({ "pick": 0 })))).is_ok() && limit > 3.1);
         spend::add(1000.0);
-        assert!(may_spend(0.0, &mut limit, &mut Says(Heard::Said(json!({ "pick": 0 })))).unwrap_err().contains("limit for the month"));
+        assert!(may_spend(0.0, &mut limit, &mut Says(Heard::Said(json!({ "pick": 0 })))).unwrap_err().contains("waldo budget 20"));
         let _ = std::fs::remove_dir_all(&home);
     }
 

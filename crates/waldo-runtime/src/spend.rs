@@ -1,9 +1,12 @@
-//! What Waldo may spend on Google, and what he has spent this month.
+//! What Waldo may spend on the person's own Gemini API key, and what he has
+//! spent on it this month.
 //!
-//! The person's own Google project may have a hard spend cap, but
-//! Google applies it minutes after the fact. This one is Waldo's, it counts
-//! every call as it lands, and it holds before the next call goes out. It is
-//! an estimate from Google's list prices, so Google's bill is the real one.
+//! This is Waldo's own count, not Google's. It adds up every call as it lands,
+//! from Google's list prices, and it holds before the next call goes out. So
+//! it is an estimate, and Google's bill is the real one. It knows nothing of
+//! what else uses the key. It covers Gemini keys only: Waldo has no price list
+//! for the other providers. A run on a Claude Code or Antigravity login is on
+//! that plan, and is not counted.
 //!
 //! One small file, `spend.json`, holds the month, the total, and the two
 //! limits: one for the month, and one for a single job.
@@ -13,10 +16,13 @@ use serde_json::{json, Value};
 use std::path::PathBuf;
 use std::time::Duration;
 
-/// US dollars. `waldo budget` changes it.
-pub const MONTH_LIMIT: f64 = 100.0;
-/// US dollars. A job that reaches it asks before it goes on.
-pub const JOB_LIMIT: f64 = 3.0;
+/// US dollars, until the person sets their own with `waldo budget 25`. Low on
+/// purpose: someone who has just added a key should meet Waldo's limit before
+/// they meet a bill.
+pub const MONTH_LIMIT: f64 = 10.0;
+/// US dollars, until the person sets their own with `waldo budget --job 2`. A
+/// job that reaches it asks before it goes on.
+pub const JOB_LIMIT: f64 = 1.0;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Spend {
@@ -89,7 +95,7 @@ impl Spend {
         self.usd >= self.month_limit
     }
 
-    /// "US$0.42 of US$100 this month"
+    /// "US$0.42 of US$10 this month"
     pub fn line(&self) -> String {
         format!("{} of {} this month", dollars(self.usd), dollars(self.month_limit))
     }
@@ -122,7 +128,7 @@ mod tests {
         add(0.17);
         let s = load();
         assert!((s.usd - 0.42).abs() < 1e-9 && !s.over());
-        assert_eq!(s.line(), "US$0.42 of US$100 this month");
+        assert_eq!(s.line(), "US$0.42 of US$10 this month");
         assert!(set_limits(Some(0.4), None).over(), "a lower limit holds at once");
         assert_eq!(load().job_limit, JOB_LIMIT, "the limit left out stays");
         // Last month's total does not count against this one. The limits stay.
