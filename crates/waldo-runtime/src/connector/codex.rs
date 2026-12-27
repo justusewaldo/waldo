@@ -15,7 +15,7 @@ pub static CONNECTOR: Connector = Connector {
     command: "codex",
     path_vars: &["WALDO_CODEX"],
     install_url: "https://developers.openai.com/codex/cli",
-    sign_in: "Sign in with codex login, or set a key with waldo key openai <KEY>.",
+    sign_in: "Sign in with codex login, or set a key with waldo key openai -.",
     signed_out: "Codex is installed, but signed out. Open Terminal, type codex login, press Return, and choose Sign in with ChatGPT.",
     drop_env: &["OPENAI_API_KEY", "CODEX_API_KEY"],
     status_args: &["login", "status"],

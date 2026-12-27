@@ -15,7 +15,7 @@ pub static CONNECTOR: Connector = Connector {
     command: "claude",
     path_vars: &["WALDO_CLAUDE", "WALDO_BAR_CLAUDE"],
     install_url: "https://code.claude.com/docs/en/setup",
-    sign_in: "Sign in with claude auth login, or set a key with waldo key claude <KEY>.",
+    sign_in: "Sign in with claude auth login, or set a key with waldo key claude -.",
     signed_out: "Claude Code is installed, but signed out. Open Terminal, type claude auth login, press Return, and sign in.",
     drop_env: API_KEYS,
     status_args: &["auth", "status"],

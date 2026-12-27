@@ -15,7 +15,7 @@ pub static CONNECTOR: Connector = Connector {
     command: "agy",
     path_vars: &["WALDO_AGY"],
     install_url: "https://antigravity.google/cli",
-    sign_in: "Sign in with agy login, or set a key with waldo key gemini <KEY>.",
+    sign_in: "Sign in with agy login, or set a key with waldo key gemini -.",
     signed_out: "Antigravity CLI is installed, but signed out. Open Terminal, type agy login, press Return, and sign in.",
     drop_env: &["GEMINI_API_KEY", "GOOGLE_API_KEY", "GOOGLE_GENAI_USE_VERTEXAI", "GOOGLE_CLOUD_PROJECT", "AGY_ADC_AUTH"],
     status_args: &["login", "--status"],

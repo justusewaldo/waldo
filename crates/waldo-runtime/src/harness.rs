@@ -314,6 +314,11 @@ impl Standing {
         if !force_cli && stored_key(agent).is_some() {
             return Some(Standing::SavedKey);
         }
+        // OpenCode bills any provider key it finds in the environment. So with
+        // one there, it runs only when the person picks it.
+        if agent == Agent::OpenCode && Agent::ALL.iter().any(|a| env_key(*a).is_some()) {
+            return None;
+        }
         let look = snap.and_then(|s| s.harnesses.iter().find(|h| h.id == agent.id()));
         let out = look.is_some_and(|h| !h.ready || h.signed_in == Some(false));
         if agent.find().is_some() && !out {
@@ -677,7 +682,7 @@ pub fn resolve_backend(
 /// move their task to another AI on his own.
 pub fn not_ready(agent: Agent) -> String {
     if !agent.has_cli() {
-        return format!("{} needs an API key. Get one at {}, then add it in Waldo's menu under Settings, Runs On, or with `waldo key {} <KEY>`. {ELSE}", agent.name(), agent.key_url(), agent.id());
+        return format!("{} needs an API key. Get one at {}, then add it in Waldo's menu under Settings, Runs On, or with `waldo key {} -`. {ELSE}", agent.name(), agent.key_url(), agent.id());
     }
     if agent.find().is_some() {
         // What its own command said, which is most often that it is signed out.
@@ -1430,6 +1435,13 @@ mod tests {
         let why = runs_on().unwrap_err();
         assert!(why.contains("Claude Code is installed, but signed out") && why.contains("agy login"), "{why}");
         assert!(!Agent::Claude.is_ready() && Agent::Claude.ready_source().is_none());
+
+        std::env::set_var("WALDO_OPENCODE", root.join("agy"));
+        assert_eq!(Standing::of(Agent::OpenCode, false, None), Some(Standing::Installed));
+        std::env::set_var("ANTHROPIC_API_KEY", "sk-test-not-a-key");
+        assert_eq!(Standing::of(Agent::OpenCode, false, None), None, "it would bill the key it found");
+        std::env::remove_var("ANTHROPIC_API_KEY");
+        std::env::remove_var("WALDO_OPENCODE");
 
         look(true, true);
         choose(Agent::Gemini).unwrap();

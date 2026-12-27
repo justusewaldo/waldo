@@ -1351,7 +1351,8 @@ fn probe_all(now: u64, fingerprint: String) -> DiscoverySnapshot {
 
     // 10. Configured direct HTTP API keys (`GET /v1/models` / `GET /v1beta/models`)
     for agent in Agent::ALL {
-        if let Some(api_key) = keys::api_key(agent) {
+        // A key from the environment is not sent anywhere before a yes.
+        if let Some(api_key) = keys::stored_key(agent) {
             jobs.push(Box::new(move || {
                 let id = format!("{}-api", agent.id());
                 let models = probe_direct_http_models(agent, &api_key);

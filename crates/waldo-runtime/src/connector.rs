@@ -215,8 +215,8 @@ pub static GROK: Connector = Connector {
     name: "xAI Grok",
     plan: "xAI key",
     install_url: "https://console.x.ai",
-    sign_in: "Set an xAI key with waldo key grok <KEY>.",
-    signed_out: "Set an xAI key with waldo key grok <KEY>.",
+    sign_in: "Set an xAI key with waldo key grok -.",
+    signed_out: "Set an xAI key with waldo key grok -.",
     drop_env: &["XAI_API_KEY", "GROK_API_KEY"],
     ..Connector::BASE
 };
@@ -228,8 +228,8 @@ pub static GROQ: Connector = Connector {
     name: "Groq LPU",
     plan: "Groq key",
     install_url: "https://console.groq.com/keys",
-    sign_in: "Set a Groq key with waldo key groq <KEY>.",
-    signed_out: "Set a Groq key with waldo key groq <KEY>.",
+    sign_in: "Set a Groq key with waldo key groq -.",
+    signed_out: "Set a Groq key with waldo key groq -.",
     drop_env: &["GROQ_API_KEY"],
     ..Connector::BASE
 };
@@ -241,8 +241,8 @@ pub static OPENROUTER: Connector = Connector {
     name: "OpenRouter",
     plan: "OpenRouter key",
     install_url: "https://openrouter.ai/keys",
-    sign_in: "Set an OpenRouter key with waldo key openrouter <KEY>.",
-    signed_out: "Set an OpenRouter key with waldo key openrouter <KEY>.",
+    sign_in: "Set an OpenRouter key with waldo key openrouter -.",
+    signed_out: "Set an OpenRouter key with waldo key openrouter -.",
     drop_env: &["OPENROUTER_API_KEY"],
     ..Connector::BASE
 };
