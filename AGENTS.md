@@ -48,8 +48,7 @@ Ask before you delete.
 ```sh
 pkill -x Waldo
 claude mcp remove --scope user waldo
-tccutil reset Accessibility com.justusewaldo.waldo
-tccutil reset ScreenCapture com.justusewaldo.waldo
+tccutil reset All com.justusewaldo.waldo
 rm -rf /Applications/Waldo.app ~/.waldo ~/Library/Application\ Support/Waldo ~/Library/Logs/Waldo
 ```
 
