@@ -86,6 +86,9 @@ pub struct DiscoveredHarness {
     pub bin: Option<String>,
     #[serde(default)]
     pub acp_args: Vec<String>,
+    /// Environment variables its runs must not see.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub drop_env: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cwd: Option<String>,
     pub ready: bool,
@@ -169,7 +172,7 @@ impl DiscoveredHarness {
             bin,
             args: self.acp_args.clone(),
             cwd,
-            drop_env: Vec::new(),
+            drop_env: self.drop_env.clone(),
             probe_model_capabilities: false,
         })
     }
@@ -196,6 +199,10 @@ pub struct CustomHarnessConfig {
     pub args: Vec<String>,
     #[serde(default)]
     pub cwd: Option<String>,
+    /// Environment variables its runs must not see, such as an API key that
+    /// would bill the person and not use their plan.
+    #[serde(default)]
+    pub drop_env: Vec<String>,
 }
 
 /// Where cached runtime discovery lives.
@@ -426,12 +433,33 @@ fn find_extra_acp_binaries(skip: &HashSet<String>) -> Vec<(String, PathBuf)> {
     found
 }
 
-fn load_custom_harnesses() -> Vec<CustomHarnessConfig> {
-    let path = custom_harnesses_file();
-    let Ok(text) = std::fs::read_to_string(&path) else {
-        return Vec::new();
+/// The AIs the person listed, or what is wrong with the file.
+fn load_custom_harnesses() -> Result<Vec<CustomHarnessConfig>, String> {
+    let Ok(text) = std::fs::read_to_string(custom_harnesses_file()) else {
+        return Ok(Vec::new());
     };
-    serde_json::from_str::<Vec<CustomHarnessConfig>>(&text).unwrap_or_default()
+    let list: Vec<CustomHarnessConfig> = serde_json::from_str(&text).map_err(|e| format!("Waldo cannot read it: {e}."))?;
+    match list.iter().find(|c| Agent::parse(&c.id).is_some() || connector::added(&c.id).is_some()) {
+        Some(c) => Err(format!("Waldo already has an AI that goes by \"{}\". Give yours another id.", c.id)),
+        None => Ok(list),
+    }
+}
+
+/// An ACP server the person added. It may leave out its models: then a run
+/// uses whatever it runs on by itself.
+fn probe_listed(id: &str, brand: &str, name: &str, spec: AcpSpec) -> DiscoveredHarness {
+    let mut h = probe_acp_harness(id, brand, name, spec, InterfaceKind::Acp);
+    if h.status_error.as_deref() == Some(acp::NO_MODELS) {
+        h.ready = true;
+        h.status_error = None;
+    }
+    h
+}
+
+/// An entry that says why something in `harnesses.json` cannot run.
+fn not_listed(id: &str, brand: &str, why: String) -> DiscoveredHarness {
+    let spec = AcpSpec { bin: custom_harnesses_file(), args: Vec::new(), cwd: default_workdir(), drop_env: Vec::new(), probe_model_capabilities: false };
+    harness_from_probe(id, brand, brand, spec, InterfaceKind::Acp, Err(why))
 }
 
 fn mtime_secs(path: &Path) -> u64 {
@@ -672,6 +700,7 @@ fn harness_from_probe(
             discovery_source: "acp".to_string(),
             bin: Some(spec.bin.display().to_string()),
             acp_args: spec.args,
+            drop_env: spec.drop_env,
             cwd: Some(spec.cwd.display().to_string()),
             ready: false,
             signed_in: None,
@@ -728,6 +757,7 @@ fn harness_from_acp_result(
         discovery_source: "acp".to_string(),
         bin: Some(spec.bin.display().to_string()),
         acp_args: spec.args.clone(),
+        drop_env: spec.drop_env.clone(),
         cwd: Some(spec.cwd.display().to_string()),
         ready: res.ready,
         signed_in: None,
@@ -755,6 +785,7 @@ fn probe_added(c: &'static Connector, bin: PathBuf) -> DiscoveredHarness {
         discovery_source: "cli".to_string(),
         bin: Some(bin.display().to_string()),
         acp_args: Vec::new(),
+        drop_env: Vec::new(),
         cwd: None,
         ready: login.known() != Some(false),
         signed_in: login.known(),
@@ -867,6 +898,7 @@ fn probe_claude(bin: PathBuf) -> DiscoveredHarness {
         discovery_source: source,
         bin: Some(bin.display().to_string()),
         acp_args: Vec::new(),
+        drop_env: Vec::new(),
         cwd: Some(home_dir().display().to_string()),
         ready: login.known() != Some(false),
         signed_in: login.known(),
@@ -907,6 +939,7 @@ fn probe_codex(bin: PathBuf) -> DiscoveredHarness {
         discovery_source: "cli".to_string(),
         bin: Some(bin.display().to_string()),
         acp_args: Vec::new(),
+        drop_env: Vec::new(),
         cwd: Some(home_dir().display().to_string()),
         ready: login.known() != Some(false),
         signed_in: login.known(),
@@ -945,6 +978,7 @@ fn probe_pi(bin: PathBuf) -> DiscoveredHarness {
                 discovery_source: "pi-rpc".into(),
                 bin: Some(bin.display().to_string()),
                 acp_args: Vec::new(),
+                drop_env: Vec::new(),
                 cwd: None,
                 ready: false,
                 signed_in: None,
@@ -1067,6 +1101,7 @@ fn probe_pi(bin: PathBuf) -> DiscoveredHarness {
         discovery_source: "pi-rpc".into(),
         bin: Some(bin.display().to_string()),
         acp_args: Vec::new(),
+        drop_env: Vec::new(),
         cwd: None,
         ready: !models.is_empty(),
         signed_in: None,
@@ -1281,38 +1316,36 @@ fn probe_all(now: u64, fingerprint: String) -> DiscoverySnapshot {
     }
 
     // 8. Custom user-registered ACP harnesses in `~/.waldo/harnesses.json`
-    for custom in load_custom_harnesses() {
-        let Some(bin) = find_binary(&custom.bin) else { continue };
-        seen_acp_bins.insert(custom.bin.clone());
+    let customs = load_custom_harnesses().unwrap_or_else(|why| {
+        jobs.push(Box::new(move || not_listed("harnesses.json", "harnesses.json", why)));
+        Vec::new()
+    });
+    let custom_ids: Vec<String> = customs.iter().map(|c| c.id.clone()).collect();
+    for custom in customs {
+        let Some(bin) = find_binary(&custom.bin) else {
+            let why = format!("There is no command {} on this computer.", custom.bin);
+            jobs.push(Box::new(move || not_listed(&custom.id, custom.brand.as_deref().unwrap_or(&custom.id), why)));
+            continue;
+        };
+        seen_acp_bins.insert(bin.file_name().unwrap_or_default().to_string_lossy().to_string());
         let id = custom.id.clone();
         let brand = custom.brand.clone().unwrap_or_else(|| custom.id.clone());
         let name = brand.clone();
         let args = custom.args.clone();
         let cwd = custom.cwd.as_deref().map(PathBuf::from).unwrap_or_else(default_workdir);
         jobs.push(Box::new(move || {
-            probe_acp_harness(
-                &id,
-                &brand,
-                &name,
-                AcpSpec { bin, args, cwd, drop_env: Vec::new(), probe_model_capabilities: true },
-                InterfaceKind::Acp,
-            )
+            probe_listed(&id, &brand, &name, AcpSpec { bin, args, cwd, drop_env: custom.drop_env, probe_model_capabilities: true })
         }));
     }
 
     // 9. Any standalone `*-acp` binaries on PATH
     for (bin_name, bin_path) in find_extra_acp_binaries(&seen_acp_bins) {
-        let id = bin_name.strip_suffix("-acp").unwrap_or(&bin_name).to_string();
+        // `grok-acp` keeps its whole name: Waldo has a Grok already.
+        let id = Some(bin_name.strip_suffix("-acp").unwrap_or(&bin_name)).filter(|s| Agent::parse(s).is_none()).unwrap_or(&bin_name).to_string();
         let brand = id.clone();
         let cwd = default_workdir();
         jobs.push(Box::new(move || {
-            probe_acp_harness(
-                &id,
-                &brand,
-                &bin_name,
-                AcpSpec { bin: bin_path, args: Vec::new(), cwd, drop_env: Vec::new(), probe_model_capabilities: true },
-                InterfaceKind::Acp,
-            )
+            probe_listed(&id, &brand, &bin_name, AcpSpec { bin: bin_path, args: Vec::new(), cwd, drop_env: Vec::new(), probe_model_capabilities: true })
         }));
     }
 
@@ -1332,6 +1365,7 @@ fn probe_all(now: u64, fingerprint: String) -> DiscoverySnapshot {
                         discovery_source: "http-models".to_string(),
                         bin: None,
                         acp_args: Vec::new(),
+                        drop_env: Vec::new(),
                         cwd: None,
                         ready: !list.is_empty(),
                         signed_in: None,
@@ -1354,6 +1388,7 @@ fn probe_all(now: u64, fingerprint: String) -> DiscoverySnapshot {
                         discovery_source: "http-models".to_string(),
                         bin: None,
                         acp_args: Vec::new(),
+                        drop_env: Vec::new(),
                         cwd: None,
                         ready: false,
                         signed_in: None,
@@ -1381,7 +1416,7 @@ fn probe_all(now: u64, fingerprint: String) -> DiscoverySnapshot {
     // Mark degraded if a primary installed ACP harness (like `agy` or `opencode`)
     // failed to emit models, so we retry soon instead of pinning an empty list.
     let degraded = harnesses.iter().any(|h| {
-        if connector::added(&h.id).is_some() {
+        if connector::added(&h.id).is_some() || custom_ids.contains(&h.id) {
             return !h.ready;
         }
         matches!(h.id.as_str(), "gemini" | "opencode" | "claude" | "codex")
@@ -1538,6 +1573,87 @@ mod tests {
         assert_eq!(nvm.len(), 3);
         assert!(nvm[0].ends_with("v24.1.0/bin") && nvm[2].ends_with("v9.0.0/bin"), "the newest Node first");
         let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// The way to add an AI with no code, from the file to the answer.
+    #[test]
+    fn an_ai_listed_in_a_file_runs_a_task() {
+        use crate::acp::{run_prompt, AcpRun};
+        use crate::harness::{resolve_target, Backend, Ev, Server};
+        use std::os::unix::fs::PermissionsExt;
+        let _turn = state::TEST_HOME.lock().unwrap_or_else(|e| e.into_inner());
+        let root = std::env::temp_dir().join(format!("waldo-listed-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("path")).unwrap();
+        // It lists no models, and writes down the key it sees.
+        let script = r#"#!/bin/sh
+echo "${MINE_API_KEY:-none}" > "$0.key"
+while IFS= read -r line; do
+    id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+    case "$line" in
+        *'"method":"initialize"'*) echo "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"agentInfo\":{\"name\":\"mine\"},\"agentCapabilities\":{}}}" ;;
+        *'"method":"session/new"'*) echo "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"sessionId\":\"s-1\"}}" ;;
+        *'"method":"session/prompt"'*)
+            echo '{"jsonrpc":"2.0","method":"session/update","params":{"update":{"sessionUpdate":"tool_call","toolCallId":"t-1","status":"in_progress","title":"waldo_see","rawInput":{"app":"Notes"}}}}'
+            echo '{"jsonrpc":"2.0","method":"session/update","params":{"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Notes is open."}}}}'
+            echo "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"stopReason\":\"end_turn\"}}" ;;
+    esac
+done
+"#;
+        let fake = |name: &str| {
+            let bin = root.join("path").join(name);
+            std::fs::write(&bin, script).unwrap();
+            std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+            bin
+        };
+        let bin = fake("my-agent");
+        fake("other-acp");
+        fake("grok-acp");
+        let path = format!("{}:/usr/bin:/bin", root.join("path").display());
+        let set = [("WALDO_HOME", root.as_os_str()), ("HOME", root.as_os_str()), ("PATH", path.as_ref()), ("MINE_API_KEY", "not-a-key".as_ref())];
+        let was: Vec<_> = set.iter().map(|(k, _)| (*k, std::env::var_os(k))).collect();
+        for (k, v) in set {
+            std::env::set_var(k, v);
+        }
+        let list = |text: &str| std::fs::write(custom_harnesses_file(), text).unwrap();
+        let why = |id: &str| harness_by_id(id, false).and_then(|h| h.status_error).unwrap_or_default();
+
+        list(r#"[{ "id": "mine", "brand": "Mine", "bin": "my-agent", "args": ["acp"], "drop_env": ["MINE_API_KEY"] }]"#);
+        let look = discover(true);
+        let shown = extra_runnable_acp_harnesses_in(&look);
+        assert!(shown.iter().any(|h| h.id == "mine" && h.brand == "Mine" && h.acp_args == ["acp"]));
+        assert!(shown.iter().any(|h| h.id == "other"), "a name that ends in -acp needs no file");
+        assert!(shown.iter().any(|h| h.id == "grok-acp"), "and it does not hide behind an AI Waldo has");
+
+        let (target, backend) = resolve_target(Some("mine"), None, None).unwrap();
+        let Backend::Acp { spec, model, .. } = backend else { panic!("{backend:?}") };
+        assert_eq!((target.id(), &spec.bin, &model), ("mine", &bin, &None));
+        let server = Server { waldo: Path::new("/bin/waldo"), env: &[] };
+        let run = AcpRun { spec: &spec, task: "open Notes", instructions: "", resume: None, model: None, thinking: None, server: &server };
+        let mut events = Vec::new();
+        run_prompt(&run, |_| {}, |ev| events.push(ev)).unwrap();
+        assert!(events.contains(&Ev::Tool("see Notes".into())), "{events:?}");
+        assert!(matches!(events.last(), Some(Ev::Done { ok: true, answer, .. }) if answer == "Notes is open."));
+        let key = std::fs::read_to_string(root.join("path/my-agent.key")).unwrap();
+        assert_eq!(key.trim(), "none", "the key it was told to drop is gone");
+
+        // A mistake in the file is said, not passed over.
+        list(r#"[{ "id": "mine", "bin": "not-here" }]"#);
+        discover(true);
+        assert!(why("mine").contains("no command not-here"), "{}", why("mine"));
+        assert!(resolve_target(Some("mine"), None, None).is_err());
+        list(r#"[{ "id": "mine", "bin": "my-agent", }]"#);
+        assert!(load_custom_harnesses().unwrap_err().contains("cannot read it"));
+        list(r#"[{ "id": "claude", "bin": "my-agent" }]"#);
+        assert!(load_custom_harnesses().unwrap_err().contains("another id"));
+
+        for (k, v) in was {
+            match v {
+                Some(v) => std::env::set_var(k, v),
+                None => std::env::remove_var(k),
+            }
+        }
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

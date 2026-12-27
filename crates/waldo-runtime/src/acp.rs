@@ -38,6 +38,9 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
 const PROTOCOL_VERSION: u64 = 1;
+/// What a probe says of a session that started and listed no models. For an AI
+/// Waldo knows, that is a problem. For one the person added, it need not be.
+pub(crate) const NO_MODELS: &str = "ACP session started but emitted no models (check network or sign-in).";
 const STDERR_LIMIT_BYTES: usize = 64 * 1024;
 const STDERR_DRAIN_WAIT: Duration = Duration::from_millis(100);
 const MAX_CAPABILITY_PROBES: usize = 16;
@@ -587,7 +590,7 @@ pub fn parse_probe_responses(
     let error = if ready {
         None
     } else {
-        Some("ACP session started but emitted no models (check network or sign-in).".to_string())
+        Some(NO_MODELS.to_string())
     };
 
     AcpProbeResult {
