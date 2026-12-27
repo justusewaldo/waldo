@@ -833,7 +833,7 @@ fn scrub_images(v: &mut Value, dir: &Path) {
 
 /// Prefixes of the API keys and tokens people are most likely to have on screen.
 const KEY_PREFIXES: &[&str] = &[
-    "sk-ant-", "sk-proj-", "sk-or-", "sk-", "AIza", "xai-", "gsk_", "ghp_", "gho_", "ghs_", "github_pat_", "glpat-",
+    "sk-ant-", "sk-proj-", "sk-or-", "sk-", "AIza", "AQ.", "xai-", "gsk_", "ghp_", "gho_", "ghs_", "github_pat_", "glpat-",
     "xoxb-", "xoxp-", "AKIA", "hf_", "pplx-", "r8_",
 ];
 

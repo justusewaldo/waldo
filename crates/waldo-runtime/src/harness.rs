@@ -849,7 +849,7 @@ pub fn tool_line(name: &str, input: &Value) -> String {
                 let into = if into.is_empty() { String::new() } else { format!(" into {into}") };
                 format!("{chars} characters{into}{in_app}")
             }
-            "key" => match input.get("keys") {
+            "key" => match input.get("keys").map(crate::state::quiet_keys).as_ref() {
                 Some(Value::String(k)) => format!("{k}{in_app}"),
                 Some(Value::Array(ks)) => {
                     let list: Vec<&str> = ks.iter().filter_map(Value::as_str).collect();
