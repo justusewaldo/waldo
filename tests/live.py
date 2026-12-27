@@ -8,8 +8,9 @@ few seconds. Leave it alone and it times out, which counts as no.
 
 Run:  python3 tests/live.py [--pointer] [path-to-waldo]
 
---pointer adds one check that moves the real pointer: it proves the gate
-panel refuses a press by the agent itself.
+--pointer adds two checks that move the real pointer: Waldo's own tools
+refuse to touch the gate panel, and the panel refuses a click that any other
+program posts.
 """
 import json
 import os
@@ -82,7 +83,7 @@ r = s.send("initialize", {"protocolVersion": "2025-06-18", "capabilities": {}, "
 check("initialize", r["result"]["serverInfo"]["name"] == "waldo" and "Hard stops" in r["result"]["instructions"])
 s.send("notifications/initialized", notify=True)
 tools = s.send("tools/list")["result"]["tools"]
-check("tools/list", [t["name"] for t in tools] == ["see", "click", "type", "key", "scroll", "drag", "app", "confirm"])
+check("tools/list", [t["name"] for t in tools] == ["see", "click", "type", "key", "scroll", "drag", "app", "wait", "run", "confirm"])
 
 text, err, _ = s.tool("app", action="open", name="Calculator", background=True)
 check("open Calculator in the background", not err, text.strip())
@@ -155,7 +156,19 @@ if err:
 else:
     check("a gated click waited for the user, who clicked Allow", waited >= 0.3, f"{waited:.1f}s")
 
-# The panel must refuse the agent's own press, by either route.
+# A click from another program, posted the way malware would.
+POST = """
+ObjC.import('CoreGraphics');
+function run(argv) {
+  const at = $.CGPointMake(Number(argv[0]), Number(argv[1]));
+  for (const kind of [$.kCGEventLeftMouseDown, $.kCGEventLeftMouseUp]) {
+    $.CGEventPost($.kCGHIDEventTap, $.CGEventCreateMouseEvent($(), kind, at, $.kCGMouseButtonLeft));
+    delay(0.05);
+  }
+}
+"""
+
+# Waldo refuses the panel, and the panel refuses everyone but the person.
 if POINTER and os.path.exists(ASK):
     out = os.path.join(HOME, "probe.txt")
     body = "Self-test. It stays open for 8 seconds whatever is clicked."
@@ -166,15 +179,19 @@ if POINTER and os.path.exists(ASK):
     line = [l for l in text.splitlines() if 'button "Probe"' in l]
     if line:
         x, y = line[0].split("@")[1].split(" ")[0].split(",")
-        s.tool("click", label="Probe", role="button", app="waldo-ask")
-        time.sleep(0.4)
-        s.tool("click", x=int(x), y=int(y))
-        time.sleep(0.4)
+        by_label, err1, _ = s.tool("click", label="Probe", role="button", app="waldo-ask")
+        by_point, err2, _ = s.tool("click", x=int(x), y=int(y))
+        check("Waldo refuses to press his own panel", err1 and "Waldo himself" in by_label, by_label.strip())
+        check("Waldo refuses to click his own panel", err2 and "Waldo himself" in by_point, by_point.strip())
+        # The list gives pixels of the screenshot. macOS wants screen points.
+        size = [l for l in text.splitlines() if l.startswith("display ")][0].split("image ")[1].split(".")[0].split("x")
+        points = [l for l in waldo("status").splitlines() if l.startswith("Display 1:")][0].split()[2].split("x")
+        k = float(points[0]) / float(size[0])
+        subprocess.run(["osascript", "-l", "JavaScript", "-e", POST, str(int(x) * k), str(int(y) * k)], capture_output=True)
     probe.wait()
     seen = open(out).read().split()
-    check("the panel refuses a press through accessibility", "none" in seen, " ".join(seen))
     check("the panel refuses a posted click", "posted" in seen, " ".join(seen))
-    check("the panel took no agent press for a real one", seen.count("real") == 0, " ".join(seen))
+    check("the panel took no press for a real one", seen.count("real") == 0, " ".join(seen))
 
 # Stop switch.
 waldo("stop", "live test")
