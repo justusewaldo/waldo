@@ -9,8 +9,11 @@ use crate::hooks::{GateEvent, Hooks, NoopHooks};
 use crate::state;
 use serde_json::json;
 use std::fs;
+use std::io;
+use std::os::fd::AsRawFd;
+use std::os::unix::fs::OpenOptionsExt;
 use std::ptr::null;
-use std::time::Duration;
+use std::time::{Duration, UNIX_EPOCH};
 
 pub use crate::rules::*;
 
@@ -30,12 +33,50 @@ fn pending_file() -> std::path::PathBuf {
     state::dir().join("gate.pending")
 }
 
+extern "C" {
+    fn flock(fd: i32, operation: i32) -> i32;
+}
+const LOCK_SH: i32 = 1;
+const LOCK_EX: i32 = 2;
+const LOCK_NB: i32 = 4;
+
+/// Locked while a question is up. The kernel lets go when the process that
+/// asked and its panel are both gone, however they end. The file is empty, and
+/// it stays: with a new one in its place, two processes could each hold a lock.
+fn lock_file() -> std::path::PathBuf {
+    state::dir().join("gate.lock")
+}
+
+/// Marks a question as open, until the lock is dropped. Two processes that ask
+/// at once take turns. The time is for a Waldo from before the lock, and the
+/// plus, which it reads as part of the number, says that a lock goes with it.
+/// The system alert cannot hold the lock, so it gets no plus.
+fn open_question(panel: bool) -> Option<fs::File> {
+    let file = fs::OpenOptions::new().create(true).append(true).mode(0o600).open(lock_file()).ok();
+    let lock = file.filter(|f| unsafe { flock(f.as_raw_fd(), LOCK_EX) } == 0);
+    let _ = fs::write(pending_file(), format!("{}{}", if panel && lock.is_some() { "+" } else { "" }, state::unix_seconds()));
+    lock
+}
+
 /// True while a dialog is waiting for the person. No input may be posted
 /// while this holds, so the agent can never answer its own question.
 pub fn pending() -> bool {
+    let mut free = false;
+    if let Ok(f) = fs::File::open(lock_file()) {
+        free = unsafe { flock(f.as_raw_fd(), LOCK_SH | LOCK_NB) } == 0;
+        if !free && io::Error::last_os_error().kind() == io::ErrorKind::WouldBlock {
+            return true;
+        }
+    }
     let path = pending_file();
     let Ok(text) = fs::read_to_string(&path) else { return false };
-    let started: u64 = text.trim().parse().unwrap_or(0);
+    if free && text.starts_with('+') {
+        return false;
+    }
+    // No lock to go by: an older Waldo asked, or this disk has no locks. A file
+    // caught half written has no time in it yet, so its own time counts.
+    let written = || fs::metadata(&path).and_then(|m| m.modified()).ok()?.duration_since(UNIX_EPOCH).ok();
+    let started: u64 = text.trim().parse().ok().or_else(|| written().map(|d| d.as_secs())).unwrap_or(0);
     if state::unix_seconds().saturating_sub(started) > 900 {
         let _ = fs::remove_file(&path);
         return false;
@@ -57,6 +98,7 @@ fn ask_with_panel(
     summary: &str,
     place: Option<&str>,
     timeout: Duration,
+    lock: Option<fs::File>,
 ) -> Answer {
     let mut cmd = std::process::Command::new(helper);
     cmd.arg("--title").arg(gate.title());
@@ -65,7 +107,9 @@ fn ask_with_panel(
     if place.is_some() {
         cmd.arg("--minutes").arg(WINDOW_MINUTES.to_string());
     }
-    cmd.stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+    // The panel prints nothing. It gets the lock as its output, so the question
+    // stays open for as long as the panel is up, even when this process dies.
+    cmd.stdout(lock.map_or_else(std::process::Stdio::null, Into::into)).stderr(std::process::Stdio::null());
     match cmd.status().ok().and_then(|s| s.code()) {
         Some(10) if place.is_none() => Answer::Once,
         Some(11) if place.is_some() => Answer::Minutes(WINDOW_MINUTES),
@@ -143,10 +187,14 @@ pub fn ask_showing(
     hooks: &mut dyn Hooks,
 ) -> Answer {
     let body = if shown.is_empty() { summary.to_string() } else { format!("{shown}\n\n{summary}") };
-    let _ = fs::write(pending_file(), state::unix_seconds().to_string());
+    let panel = helper();
+    let lock = open_question(panel.is_some());
     hooks.on_gate(GateEvent::Opening);
-    let answer = match helper() {
-        Some(h) => ask_with_panel(&h, gate, &body, place, timeout),
+    let answer = match panel {
+        Some(h) => {
+            let held = lock.as_ref().and_then(|f| f.try_clone().ok());
+            ask_with_panel(&h, gate, &body, place, timeout, held)
+        }
         None => ask_with_alert(gate, &body, place, timeout),
     };
     hooks.on_gate(GateEvent::Closing);
@@ -181,6 +229,7 @@ mod tests {
     use std::time::Instant;
 
     extern "C" {
+        fn kill(pid: i32, sig: i32) -> i32;
         fn killpg(pgrp: i32, sig: i32) -> i32;
     }
     const SIGKILL: i32 = 9;
@@ -249,6 +298,62 @@ mod tests {
         unsafe { killpg(asker.id() as i32, SIGKILL) };
         asker.wait().unwrap();
         soon("the question is gone, so nothing is pending", || !pending());
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn a_panel_still_up_blocks_after_who_asked_is_gone() {
+        let _turn = state::TEST_HOME.lock().unwrap_or_else(|e| e.into_inner());
+        let home = home("orphan");
+        let mut asker = asker();
+        soon("the panel opens", || panels(&home).len() == 1);
+        unsafe { kill(asker.id() as i32, SIGKILL) };
+        asker.wait().unwrap();
+        assert!(pending(), "the panel is still on screen");
+        unsafe { kill(panels(&home)[0], SIGKILL) };
+        soon("the panel is gone", || !pending());
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn two_that_ask_at_once_take_turns() {
+        let _turn = state::TEST_HOME.lock().unwrap_or_else(|e| e.into_inner());
+        let home = home("two");
+        let mut first = asker();
+        soon("the first panel opens", || panels(&home).len() == 1);
+        let mut second = asker();
+        std::thread::sleep(Duration::from_millis(500));
+        assert_eq!(panels(&home).len(), 1, "one question at a time");
+        fs::remove_file(pending_file()).unwrap();
+        assert!(pending(), "the lock counts, whoever removes the file");
+        unsafe { killpg(first.id() as i32, SIGKILL) };
+        first.wait().unwrap();
+        soon("the second panel opens", || panels(&home).len() == 2);
+        assert!(pending(), "the end of one question does not hide the other");
+        fs::write(home.join("answer"), "").unwrap();
+        assert!(second.wait().unwrap().success());
+        assert!(!pending() && !pending_file().exists());
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn a_file_with_no_question_behind_it_blocks_only_when_it_may_be_real() {
+        let _turn = state::TEST_HOME.lock().unwrap_or_else(|e| e.into_inner());
+        let home = home("marks");
+        let now = state::unix_seconds();
+        let blocks = |mark: String| {
+            fs::write(pending_file(), mark).unwrap();
+            pending()
+        };
+        assert!(!pending(), "no files at all");
+        assert!(blocks(now.to_string()), "an older Waldo holds no lock, so its question counts");
+        assert!(!blocks((now - 901).to_string()), "for 15 minutes");
+        assert!(blocks(String::new()), "half written");
+        assert!(blocks(format!("+{now}")), "a lock that cannot be looked at proves nothing");
+        fs::write(lock_file(), "").unwrap();
+        assert!(!blocks(format!("+{now}")), "who asked died, before the panel or after");
+        assert!(blocks(now.to_string()) && blocks(String::new()), "the older ones still count");
+        assert_eq!(format!("+{now}").parse(), Ok(now), "an older Waldo reads the time in a new file");
         let _ = fs::remove_dir_all(&home);
     }
 }
