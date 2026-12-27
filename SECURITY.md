@@ -1,33 +1,20 @@
 # Security
 
-Waldo hands an AI model the controls of a Mac. Its gates are what make that safe to try. A way past them is a security bug.
+Please try to break the hard stops, on your own Mac and your own accounts.
 
-## Report it privately
+**Report in private:** [open a report](https://github.com/justusewaldo/waldo/security/advisories/new), or write to info@justusewaldo.com. Say what you ran, on which macOS, and what happened.
 
-Use GitHub's private reporting: open the Security tab of this repository, then choose "Report a vulnerability". Or write to info@justusewaldo.com.
+A hole is any of these:
 
-Do not open a public issue, pull request, or discussion for it.
+- Waldo pays, sends, uses a password, or deletes without asking, where a rule should have caught it.
+- The panel takes a yes that was not a click from your own mouse or trackpad.
+- The AI turns on bypass, or changes the rules, with Waldo's own tools.
+- A tool acts after Stop.
+- A password lands in Waldo's records.
+- Another user, a sandboxed app, or a web page reaches Waldo.
 
-Say what you ran, on which Mac and which macOS, and what happened. A short script or a screen recording helps.
+These are [known limits](docs/limits.md), and not holes: malware that runs as you, an agent's own shell, labels in other languages, and anything done with bypass on.
 
-## What counts
+Start with `waldo policy`, which prints the rules, and `crates/waldo-core/src/rules.rs`, which holds them.
 
-These are security bugs:
-
-- **A gate bypass.** A gated act happens without your yes: a payment, a message sent as you, a password typed or read, or a destructive change.
-- **An approval without a real click.** The gate panel accepts a key press, a click posted by software, a press through the accessibility API, or anything else that is not your own mouse or trackpad.
-- **A stop-switch bypass.** A tool acts while the stop switch is on. Or the corner gesture, `waldo stop`, or Stop everything fails to stop every session.
-- **An audit gap.** A tool call or a gate answer leaves no line in `audit.jsonl`. Or the log keeps what it must not, such as the text of a password.
-
-These are not, because the README's [Limits](README.md#limits) already say so:
-
-- A session that uses its own shell to post events or to edit `policy.json`. The gates are guard rails, not a jail.
-- An app with no accessibility tree, where only the place rules and the model's own `confirm` apply.
-
-## What happens next
-
-We confirm the bug, fix it on a private branch, and ship the fix in a release. Then we publish an advisory. It credits you, unless you ask us not to.
-
-## Supported versions
-
-Only the latest release gets security fixes.
+We promise no bounty and no reply time. We credit you in the advisory, unless you ask us not to. Only the latest release gets fixes.
