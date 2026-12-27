@@ -173,6 +173,16 @@ echo '{"type":"end"}'
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    /// The guide shows this file's own code.
+    #[test]
+    fn the_guide_shows_code_that_runs() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let guide = std::fs::read_to_string(root.join("../../docs/connectors.md")).unwrap();
+        let example = std::fs::read_to_string(root.join("src/connector/example.rs")).unwrap();
+        let shown = guide.split("```rust\n").nth(1).and_then(|t| t.split("```").next()).unwrap();
+        assert!(shown.contains("fn build(") && shown.contains("fn read(") && example.contains(shown.trim()));
+    }
+
     #[test]
     fn a_connector_has_all_the_words_a_person_sees() {
         let built_in = crate::harness::Agent::ALL.map(|a| a.connector());

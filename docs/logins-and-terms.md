@@ -1,0 +1,35 @@
+# Logins and terms
+
+Read on 2026-12-27. Not legal advice.
+
+Waldo starts the `claude` or `agy` you installed and signed in to, unmodified. He never reads, stores, or passes a login token. He removes API keys from the run, so your plan pays.
+
+## Anthropic: not settled
+
+No page we found names an app like Waldo. Your account could be affected.
+
+[Against](https://code.claude.com/docs/en/legal-and-compliance):
+
+> Anthropic does not permit third-party developers to offer Claude.ai login into their own applications, or to route requests through Free, Pro, Max, or Ultra plan credentials on behalf of their users.
+
+The [Consumer Terms](https://www.anthropic.com/legal/consumer-terms) also bar access "through automated or non-human means", except with an API key or where Anthropic permits it.
+
+For, on the first page. The rule does not
+
+> prevent an end user from signing in to the unmodified Claude Code binary with their own Claude subscription
+
+That page sets conditions for products that run Claude Code. One is not to restrict any way to sign in. Removing API keys may break it.
+
+They can act without notice:
+
+> Anthropic reserves the right to take measures to enforce these restrictions and may do so without prior notice.
+
+## Google: allowed
+
+[Section 6](https://antigravity.google/terms) permits "running the unmodified Antigravity harness through its supported interfaces", and names "using the Antigravity CLI in headless mode". It forbids using the login "directly within third-party software", and sharing or reselling a plan. Breaking the terms "may result in suspension of your Antigravity access".
+
+## What you can do instead
+
+- Use an API key: `waldo key claude`. Anthropic tells developers to do this.
+- Use Antigravity: `waldo use gemini`.
+- Use Waldo from inside Claude Code: `waldo connect claude`. We found no page that clears this either.
