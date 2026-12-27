@@ -1,0 +1,154 @@
+//! Claude Code, on the person's Claude plan.
+
+use super::{Connector, Login, Turn};
+use crate::harness::{chosen_model_for, cut, dynamic_default_model, for_a_person, result_text, thinking_capability_for, tool_line, Agent, Ev, Server, Thinking, PROMPT};
+use serde_json::{json, Value};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+pub static CONNECTOR: Connector = Connector {
+    id: "claude",
+    names: &["claude", "claude-code", "anthropic"],
+    brand: "Claude",
+    name: "Claude Code",
+    plan: "Claude",
+    command: "claude",
+    path_vars: &["WALDO_CLAUDE", "WALDO_BAR_CLAUDE"],
+    install_url: "https://code.claude.com/docs/en/setup",
+    sign_in: "Sign in with claude auth login, or set a key with waldo key claude <KEY>.",
+    signed_out: "Claude Code is installed, but signed out. Open Terminal, type claude auth login, press Return, and sign in.",
+    drop_env: API_KEYS,
+    status_args: &["auth", "status"],
+    login: |out, _| login(out),
+    trouble,
+    prepare,
+    build,
+    read: |_, line| parse_line(line),
+};
+
+/// Environment variables that would send a Claude Code run to a paid API
+/// account instead of the person's plan. The bar drops them too.
+pub const API_KEYS: &[&str] = &["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"];
+
+/// Reads `claude auth status`, which prints JSON.
+pub(crate) fn login(said: &str) -> Login {
+    let start = said.find('{').unwrap_or(0);
+    match serde_json::from_str::<Value>(&said[start..]).ok().and_then(|v| v["loggedIn"].as_bool()) {
+        Some(true) => Login::In,
+        Some(false) => Login::Out(CONNECTOR.signed_out.into()),
+        None => Login::Unsure,
+    }
+}
+
+/// Claude Code says "Please run /login", which means nothing in Waldo's box.
+fn trouble(said: &str) -> Option<&'static str> {
+    said.to_lowercase().contains("run /login").then_some(CONNECTOR.signed_out)
+}
+
+fn prepare(_: &Path, _: &Server) -> Result<PathBuf, String> {
+    Ok(super::home())
+}
+
+/// The MCP config that gives a Claude Code run exactly one server: this Waldo.
+pub fn mcp_config(waldo: &Path, env: &[(String, String)]) -> String {
+    let env: serde_json::Map<String, Value> = env.iter().map(|(k, v)| (k.clone(), json!(v))).collect();
+    json!({ "mcpServers": { "waldo": { "command": waldo, "args": ["mcp"], "env": env } } }).to_string()
+}
+
+fn build(cmd: &mut Command, turn: &Turn) {
+    let Turn { task, thinking, server, .. } = *turn;
+    cmd.arg("-p").arg(task.text);
+    cmd.args(["--output-format", "stream-json", "--verbose"]);
+    cmd.arg("--mcp-config").arg(mcp_config(server.waldo, server.env)).arg("--strict-mcp-config");
+    cmd.args(["--allowedTools", "mcp__waldo"]);
+    cmd.args(["--disallowedTools", "Bash"]);
+    cmd.args(["--append-system-prompt", PROMPT]);
+    if let Some(id) = task.resume {
+        cmd.args(["--resume", id]);
+    }
+    if let Some(model) = task.model {
+        cmd.args(["--model", model]);
+    }
+    if let Some(t) = thinking.filter(|t| *t != Thinking::Off) {
+        let eff_model = task
+            .model
+            .map(str::to_string)
+            .or_else(|| chosen_model_for(Agent::Claude))
+            .unwrap_or_else(|| dynamic_default_model(Agent::Claude, false));
+        let cap = thinking_capability_for(Agent::Claude, &eff_model, false);
+        if let Some(effort) = cap.resolve_effort(t).filter(|e| e != "off") {
+            cmd.args(["--effort", &effort]);
+        }
+    }
+}
+
+/// Turns one line of Claude Code's `--output-format stream-json` into events.
+pub fn parse_line(line: &str) -> Vec<Ev> {
+    let Ok(v) = serde_json::from_str::<Value>(line) else { return Vec::new() };
+    let mut out = Vec::new();
+    let content = || v["message"]["content"].as_array().cloned().unwrap_or_default();
+    match v["type"].as_str().unwrap_or("") {
+        "system" if v["subtype"] == "init" => {
+            if let Some(id) = v["session_id"].as_str() {
+                out.push(Ev::Session(id.to_string()));
+            }
+        }
+        // Claude Code tries again for up to three minutes. The first two tries
+        // pass in a moment. From the third on, the person hears of it.
+        "system" if v["subtype"] == "api_retry" => {
+            let (n, of) = (v["attempt"].as_u64().unwrap_or(0), v["max_retries"].as_u64().unwrap_or(0));
+            if n >= 3 {
+                let what = match v["error_status"].as_u64() {
+                    None => "Claude Code cannot reach Anthropic. Check your internet connection.".to_string(),
+                    Some(429 | 500..) => "Anthropic is busy.".to_string(),
+                    Some(code) => format!("Anthropic answered with error {code}."),
+                };
+                out.push(Ev::Say(format!("{what} Trying again, {n} of {of}.")));
+            }
+        }
+        "assistant" => {
+            for item in content() {
+                match item["type"].as_str().unwrap_or("") {
+                    "text" => {
+                        let t = item["text"].as_str().unwrap_or("").trim();
+                        if !t.is_empty() {
+                            out.push(Ev::Say(t.to_string()));
+                        }
+                    }
+                    // ToolSearch is Claude Code loading a tool. It is not a step.
+                    "tool_use" if item["name"] == "ToolSearch" => {}
+                    "tool_use" => out.push(Ev::Tool(tool_line(
+                        item["name"].as_str().unwrap_or("tool"),
+                        &item["input"],
+                    ))),
+                    _ => {}
+                }
+            }
+        }
+        "user" => {
+            for item in content() {
+                if item["type"] == "tool_result" && item["is_error"] == true {
+                    out.push(Ev::ToolError(cut(&for_a_person(&result_text(&item)), 220)));
+                }
+            }
+        }
+        "result" => {
+            let ok = v["is_error"] != true && v["subtype"] == "success";
+            let secs = v["duration_ms"].as_f64().unwrap_or(0.0) / 1000.0;
+            let turns = v["num_turns"].as_u64().unwrap_or(0);
+            let answer = v["result"].as_str().unwrap_or("").trim().to_string();
+            let note = if ok {
+                format!("Done in {secs:.0} seconds, {turns} turns.")
+            } else {
+                let why = v["result"].as_str().or(v["subtype"].as_str()).unwrap_or("it failed");
+                format!("The run ended early: {}", cut(why, 200))
+            };
+            if let Some(id) = v["session_id"].as_str() {
+                out.push(Ev::Session(id.to_string()));
+            }
+            out.push(Ev::Done { ok, note, answer });
+        }
+        _ => {}
+    }
+    out
+}

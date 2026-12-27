@@ -13,6 +13,7 @@ pub use waldo_core::{apps, ax, cf, ffi, gate, input, panel, screen, verify};
 
 pub mod acp;
 pub mod android;
+pub mod connector;
 pub mod direct;
 pub mod discovery;
 pub mod env;

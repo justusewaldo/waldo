@@ -927,7 +927,7 @@ pub fn run(args: &[String]) -> ExitCode {
                 direct_history.clear();
                 let dir = match &thread {
                     Some((id, _, d)) if id == agent.id() => d.clone(),
-                    _ => match harness::prepare(agent, &bin, &Server { waldo: &waldo, env: &env }) {
+                    _ => match (agent.connector().prepare)(&bin, &Server { waldo: &waldo, env: &env }) {
                         Ok(d) => d,
                         Err(why) => {
                             eprintln!("{why}");
@@ -1535,7 +1535,7 @@ pub fn run_loop(args: &[String]) -> ExitCode {
                 last_acp_target = None;
                 let dir = match &thread {
                     Some((id, _, d)) if id == agent.id() => d.clone(),
-                    _ => match harness::prepare(agent, &bin, &Server { waldo: &waldo, env: &env }) {
+                    _ => match (agent.connector().prepare)(&bin, &Server { waldo: &waldo, env: &env }) {
                         Ok(d) => d,
                         Err(why) => {
                             eprintln!("{why}");

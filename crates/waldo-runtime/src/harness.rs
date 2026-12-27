@@ -1,13 +1,16 @@
-//! Finds and runs the AI behind Waldo: either a local CLI harness signed in to
-//! the person's plan (Claude Code, Antigravity CLI, or Codex), or a direct
-//! API key via [`crate::keys`] and [`crate::direct`].
+//! Picks the AI behind Waldo: either a local command signed in to the
+//! person's plan, or a direct API key via [`crate::keys`] and [`crate::direct`].
 //!
-//! When running through a local CLI harness, this module builds one run with
-//! Waldo as its only MCP server, drops API keys from the child environment so
-//! a CLI run stays on the person's subscription plan, and parses its stream
-//! into [`Ev`] events. The bar and `waldo do` share it.
+//! What is particular to one AI's command is in [`crate::connector`]: how to
+//! start it, what to ask it, and how to read it. This module picks one, tells
+//! it who started it, and turns its stream into [`Ev`] events. The bar and
+//! `waldo do` share it.
 
 pub use crate::acp::{AcpSpec, DiscoveredModel, ThinkingCapability};
+pub use crate::connector::agy::{agy_mcp_config, agy_settings, AGY_MODEL, AGY_RULE};
+pub use crate::connector::claude::{mcp_config, parse_line, API_KEYS};
+pub use crate::connector::codex::codex_signed_in;
+use crate::connector::{self, work_dir, Connector, Turn};
 pub use crate::discovery::{DiscoveredHarness, InterfaceKind};
 pub use crate::keys::{
     api_key, choose_model_for, choose_model_for_id, choose_thinking_for, choose_thinking_for_id,
@@ -60,10 +63,6 @@ Tool arguments for call_mcp_tool (ServerName: \"waldo\"):\n\
 - run: { steps: [{ tool: string, args?: object, expect_change?: boolean }], see_on_end?: \"none\"|\"elements\"|\"screenshot\", see_on_error?: \"none\"|\"elements\"|\"screenshot\", app?: string }\n\
 - confirm: { gate: \"money\"|\"sending\"|\"passwords\"|\"destructive\", summary: string }";
 
-/// Environment variables that would send a Claude Code run to a paid API
-/// account instead of the person's plan. The bar drops them too.
-pub const API_KEYS: &[&str] = &["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"];
-
 /// What `waldo do` says when there is no AI to run on.
 pub const NONE: &str = "Waldo runs on Claude Code or Antigravity CLI, with the login you already have. Neither is on this computer. Get Claude Code \
 at https://code.claude.com/docs/en/setup or Antigravity CLI at https://antigravity.google/cli, and sign in. Or use an API key: \
@@ -71,12 +70,6 @@ Bring Your Own API Key in Waldo's menu under Settings, Runs On, or `waldo key`."
 
 /// Where to change the AI, for the end of a message about one that cannot run.
 const ELSE: &str = "Or pick another AI in Waldo's menu under Settings, Runs On, or with `waldo use`.";
-
-/// The rule that lets a headless Antigravity CLI run use Waldo's tools.
-pub const AGY_RULE: &str = "mcp(waldo/*)";
-
-/// The default Antigravity CLI base model; thinking level is passed separately via `--effort`.
-pub const AGY_MODEL: &str = "gemini-4-neon";
 
 /// The platforms a task can run on: major lab plans via CLI/ACP or direct API keys.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -113,57 +106,38 @@ impl Agent {
         Agent::OpenRouter,
     ];
 
+    /// What Waldo knows of its command, its login, and its words.
+    pub fn connector(self) -> &'static Connector {
+        match self {
+            Agent::Claude => &connector::claude::CONNECTOR,
+            Agent::Gemini => &connector::agy::CONNECTOR,
+            Agent::OpenCode => &connector::OPENCODE,
+            Agent::Codex => &connector::codex::CONNECTOR,
+            Agent::Grok => &connector::GROK,
+            Agent::Groq => &connector::GROQ,
+            Agent::OpenRouter => &connector::OPENROUTER,
+        }
+    }
+
     /// Its word in `waldo use`, `waldo key`, `--with`, and JSON.
     pub fn id(self) -> &'static str {
-        match self {
-            Agent::Claude => "claude",
-            Agent::Gemini => "gemini",
-            Agent::OpenCode => "opencode",
-            Agent::Codex => "codex",
-            Agent::Grok => "grok",
-            Agent::Groq => "groq",
-            Agent::OpenRouter => "openrouter",
-        }
+        self.connector().id
     }
 
     /// Reads the names a person might use for one.
     pub fn parse(word: &str) -> Option<Agent> {
-        match word.trim().to_lowercase().replace(' ', "-").as_str() {
-            "claude" | "claude-code" | "anthropic" => Some(Agent::Claude),
-            "gemini" | "google" | "google-ai" | "antigravity" | "antigravity-cli" | "agy" | "gemini-cli" => Some(Agent::Gemini),
-            "opencode" | "open-code" | "oc" => Some(Agent::OpenCode),
-            "codex" | "chatgpt" | "openai" | "gpt" => Some(Agent::Codex),
-            "grok" | "xai" | "x.ai" | "x-ai" => Some(Agent::Grok),
-            "groq" | "groq-cloud" | "lpu" => Some(Agent::Groq),
-            "openrouter" | "open-router" | "or" => Some(Agent::OpenRouter),
-            _ => None,
-        }
+        let word = word.trim().to_lowercase().replace(' ', "-");
+        Agent::ALL.into_iter().find(|a| a.connector().names.contains(&word.as_str()))
     }
 
     /// The name people know it by: Claude, Gemini, OpenCode, ChatGPT, Grok, Groq, or OpenRouter.
     pub fn brand(self) -> &'static str {
-        match self {
-            Agent::Claude => "Claude",
-            Agent::Gemini => "Gemini",
-            Agent::OpenCode => "OpenCode",
-            Agent::Codex => "ChatGPT",
-            Agent::Grok => "Grok",
-            Agent::Groq => "Groq",
-            Agent::OpenRouter => "OpenRouter",
-        }
+        self.connector().brand
     }
 
     /// The agent, as the box names it: "via Claude Code" or "via xAI Grok".
     pub fn name(self) -> &'static str {
-        match self {
-            Agent::Claude => "Claude Code",
-            Agent::Gemini => "Antigravity CLI",
-            Agent::OpenCode => "OpenCode",
-            Agent::Codex => "Codex",
-            Agent::Grok => "xAI Grok",
-            Agent::Groq => "Groq LPU",
-            Agent::OpenRouter => "OpenRouter",
-        }
+        self.connector().name
     }
 
     /// The runner name when active (distinguishes direct API key runs from CLI/ACP runs).
@@ -185,15 +159,7 @@ impl Agent {
 
     /// The plan that pays, as in "on your Claude plan".
     pub fn plan(self) -> &'static str {
-        match self {
-            Agent::Claude => "Claude",
-            Agent::Gemini => "Google AI",
-            Agent::OpenCode => "OpenCode",
-            Agent::Codex => "ChatGPT",
-            Agent::Grok => "xAI key",
-            Agent::Groq => "Groq key",
-            Agent::OpenRouter => "OpenRouter key",
-        }
+        self.connector().plan
     }
 
     /// What the box badge shows for this agent right now, including model and thinking.
@@ -218,33 +184,17 @@ impl Agent {
 
     /// The command it runs as when using a CLI or ACP harness.
     pub fn command(self) -> &'static str {
-        match self {
-            Agent::Claude => "claude",
-            Agent::Gemini => "agy",
-            Agent::OpenCode => "opencode",
-            Agent::Codex => "codex",
-            Agent::Grok => "grok",
-            Agent::Groq => "groq",
-            Agent::OpenRouter => "openrouter",
-        }
+        self.connector().command
     }
 
     /// True if this platform has a local subscription CLI or ACP harness.
     pub fn has_cli(self) -> bool {
-        matches!(self, Agent::Claude | Agent::Gemini | Agent::OpenCode | Agent::Codex)
+        !self.connector().command.is_empty()
     }
 
     /// Where to get the CLI or API key.
     pub fn install_url(self) -> &'static str {
-        match self {
-            Agent::Claude => "https://code.claude.com/docs/en/setup",
-            Agent::Gemini => "https://antigravity.google/cli",
-            Agent::OpenCode => "https://opencode.ai",
-            Agent::Codex => "https://developers.openai.com/codex/cli",
-            Agent::Grok => "https://console.x.ai",
-            Agent::Groq => "https://console.groq.com/keys",
-            Agent::OpenRouter => "https://openrouter.ai/keys",
-        }
+        self.connector().install_url
     }
 
     /// Where to create an API key for this provider.
@@ -262,39 +212,18 @@ impl Agent {
 
     /// How to sign in or set a key, in a sentence.
     pub fn sign_in(self) -> &'static str {
-        match self {
-            Agent::Claude => "Sign in with claude auth login, or set a key with waldo key claude <KEY>.",
-            Agent::Gemini => "Sign in with agy login, or set a key with waldo key gemini <KEY>.",
-            Agent::OpenCode => "Install opencode and sign in with opencode auth login.",
-            Agent::Codex => "Sign in with codex login, or set a key with waldo key openai <KEY>.",
-            Agent::Grok => "Set an xAI key with waldo key grok <KEY>.",
-            Agent::Groq => "Set a Groq key with waldo key groq <KEY>.",
-            Agent::OpenRouter => "Set an OpenRouter key with waldo key openrouter <KEY>.",
-        }
+        self.connector().sign_in
     }
 
     /// What to do when its command is installed and signed out, for a person
     /// who may never have opened a terminal.
     pub fn signed_out(self) -> &'static str {
-        match self {
-            Agent::Claude => "Claude Code is installed, but signed out. Open Terminal, type claude auth login, press Return, and sign in.",
-            Agent::Gemini => "Antigravity CLI is installed, but signed out. Open Terminal, type agy login, press Return, and sign in.",
-            Agent::Codex => "Codex is installed, but signed out. Open Terminal, type codex login, press Return, and choose Sign in with ChatGPT.",
-            _ => self.sign_in(),
-        }
+        self.connector().signed_out
     }
 
     /// Environment variables associated with this provider's API billing.
     pub fn api_keys(self) -> &'static [&'static str] {
-        match self {
-            Agent::Claude => API_KEYS,
-            Agent::Gemini => &["GEMINI_API_KEY", "GOOGLE_API_KEY", "GOOGLE_GENAI_USE_VERTEXAI", "GOOGLE_CLOUD_PROJECT", "AGY_ADC_AUTH"],
-            Agent::OpenCode => &[],
-            Agent::Codex => &["OPENAI_API_KEY", "CODEX_API_KEY"],
-            Agent::Grok => &["XAI_API_KEY", "GROK_API_KEY"],
-            Agent::Groq => &["GROQ_API_KEY"],
-            Agent::OpenRouter => &["OPENROUTER_API_KEY"],
-        }
+        self.connector().drop_env
     }
 
     /// Standard environment variables that hold a direct API key for this provider.
@@ -339,20 +268,7 @@ impl Agent {
     /// Dock has no shell PATH, so the usual install places are tried too.
     /// WALDO_CLAUDE, WALDO_AGY, or WALDO_CODEX names it outright.
     pub fn find(self) -> Option<PathBuf> {
-        if !self.has_cli() {
-            return None;
-        }
-        let named = match self {
-            Agent::Claude => var_path("WALDO_CLAUDE").or_else(|| var_path("WALDO_BAR_CLAUDE")),
-            Agent::Gemini => var_path("WALDO_AGY"),
-            Agent::OpenCode => var_path("WALDO_OPENCODE"),
-            Agent::Codex => var_path("WALDO_CODEX"),
-            _ => None,
-        };
-        if named.is_some() {
-            return named;
-        }
-        crate::discovery::find_binary(self.command())
+        self.connector().find()
     }
 
     /// True if its command is installed and, as far as Waldo knows, the
@@ -428,14 +344,6 @@ fn nothing_ready(snap: Option<&crate::discovery::DiscoverySnapshot>) -> String {
     } else {
         why.join(" ")
     }
-}
-
-fn var_path(key: &str) -> Option<PathBuf> {
-    std::env::var_os(key).filter(|v| !v.is_empty()).map(PathBuf::from)
-}
-
-fn home() -> PathBuf {
-    std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| "/".into())
 }
 
 /// The `claude` command. The bar runs Claude Code only.
@@ -659,16 +567,6 @@ impl Target {
     }
 }
 
-fn acp_workdir() -> PathBuf {
-    let dir = crate::state::dir().join("work");
-    let _ = std::fs::create_dir_all(&dir);
-    if dir.is_dir() {
-        dir
-    } else {
-        home()
-    }
-}
-
 fn prefer_acp_exec() -> bool {
     std::env::var("WALDO_ACP")
         .ok()
@@ -689,7 +587,7 @@ pub fn resolve_backend(
         let thinking = agent.resolve_thinking(thinking_override);
         if agent == Agent::OpenCode {
             let bin = agent.find()?;
-            let cwd = acp_workdir();
+            let cwd = work_dir();
             let model = Some(agent.resolve_model(model_override, false));
             return Some(Backend::Acp {
                 spec: AcpSpec {
@@ -712,7 +610,7 @@ pub fn resolve_backend(
         if use_acp {
             if agent == Agent::Gemini {
                 if let Some(bin) = agent.find() {
-                    let cwd = acp_workdir();
+                    let cwd = work_dir();
                     let model = Some(agent.resolve_model(model_override, false));
                     return Some(Backend::Acp {
                         spec: AcpSpec {
@@ -781,16 +679,9 @@ pub fn not_ready(agent: Agent) -> String {
 }
 
 /// The last words of a run whose AI turned out to be signed out, for a
-/// person: Claude Code says "Please run /login", which means nothing in
-/// Waldo's box. None when the run ended for another reason.
+/// person. None when the run ended for another reason.
 pub fn login_lost(agent: Agent, said: &str) -> Option<&'static str> {
-    let low = said.to_lowercase();
-    let lost = match agent {
-        Agent::Claude => low.contains("run /login"),
-        Agent::Gemini => low.contains("not signed in") || low.contains("agy login"),
-        _ => false,
-    };
-    lost.then(|| agent.signed_out())
+    (agent.connector().trouble)(said)
 }
 
 /// Resolves either a built-in [`Agent`] or a dynamically discovered ACP harness
@@ -974,7 +865,7 @@ pub fn tool_line(name: &str, input: &Value) -> String {
     }
 }
 
-fn result_text(item: &Value) -> String {
+pub(crate) fn result_text(item: &Value) -> String {
     match item.get("content") {
         Some(Value::String(t)) => t.clone(),
         Some(Value::Array(parts)) => parts
@@ -997,77 +888,6 @@ pub fn for_a_person(text: &str) -> String {
     }
 }
 
-/// Turns one line of Claude Code's `--output-format stream-json` into events.
-pub fn parse_line(line: &str) -> Vec<Ev> {
-    let Ok(v) = serde_json::from_str::<Value>(line) else { return Vec::new() };
-    let mut out = Vec::new();
-    let content = || v["message"]["content"].as_array().cloned().unwrap_or_default();
-    match v["type"].as_str().unwrap_or("") {
-        "system" if v["subtype"] == "init" => {
-            if let Some(id) = v["session_id"].as_str() {
-                out.push(Ev::Session(id.to_string()));
-            }
-        }
-        // Claude Code tries again for up to three minutes. The first two tries
-        // pass in a moment. From the third on, the person hears of it.
-        "system" if v["subtype"] == "api_retry" => {
-            let (n, of) = (v["attempt"].as_u64().unwrap_or(0), v["max_retries"].as_u64().unwrap_or(0));
-            if n >= 3 {
-                let what = match v["error_status"].as_u64() {
-                    None => "Claude Code cannot reach Anthropic. Check your internet connection.".to_string(),
-                    Some(429 | 500..) => "Anthropic is busy.".to_string(),
-                    Some(code) => format!("Anthropic answered with error {code}."),
-                };
-                out.push(Ev::Say(format!("{what} Trying again, {n} of {of}.")));
-            }
-        }
-        "assistant" => {
-            for item in content() {
-                match item["type"].as_str().unwrap_or("") {
-                    "text" => {
-                        let t = item["text"].as_str().unwrap_or("").trim();
-                        if !t.is_empty() {
-                            out.push(Ev::Say(t.to_string()));
-                        }
-                    }
-                    // ToolSearch is Claude Code loading a tool. It is not a step.
-                    "tool_use" if item["name"] == "ToolSearch" => {}
-                    "tool_use" => out.push(Ev::Tool(tool_line(
-                        item["name"].as_str().unwrap_or("tool"),
-                        &item["input"],
-                    ))),
-                    _ => {}
-                }
-            }
-        }
-        "user" => {
-            for item in content() {
-                if item["type"] == "tool_result" && item["is_error"] == true {
-                    out.push(Ev::ToolError(cut(&for_a_person(&result_text(&item)), 220)));
-                }
-            }
-        }
-        "result" => {
-            let ok = v["is_error"] != true && v["subtype"] == "success";
-            let secs = v["duration_ms"].as_f64().unwrap_or(0.0) / 1000.0;
-            let turns = v["num_turns"].as_u64().unwrap_or(0);
-            let answer = v["result"].as_str().unwrap_or("").trim().to_string();
-            let note = if ok {
-                format!("Done in {secs:.0} seconds, {turns} turns.")
-            } else {
-                let why = v["result"].as_str().or(v["subtype"].as_str()).unwrap_or("it failed");
-                format!("The run ended early: {}", cut(why, 200))
-            };
-            if let Some(id) = v["session_id"].as_str() {
-                out.push(Ev::Session(id.to_string()));
-            }
-            out.push(Ev::Done { ok, note, answer });
-        }
-        _ => {}
-    }
-    out
-}
-
 pub(crate) fn done_note(secs: f64, steps: u32) -> String {
     let steps = if steps == 1 { "1 step".to_string() } else { format!("{steps} steps") };
     let whole = secs.round() as u64;
@@ -1078,59 +898,35 @@ pub(crate) fn done_note(secs: f64, steps: u32) -> String {
     }
 }
 
-/// Antigravity CLI reads a tool's schema from a file before it calls the
-/// tool, and keeps the screenshot a tool returns in a file it then opens.
-/// Neither is a step of its own.
-fn plumbing(name: &str, params: &Value) -> bool {
-    let path = params["Path"].as_str().or_else(|| params["DirectoryPath"].as_str()).unwrap_or("");
-    let file = path.rsplit('/').next().unwrap_or("");
-    matches!(name, "read_file" | "view_file" | "list_dir")
-        && (path.contains("/antigravity-cli/mcp/") || (path.contains("/.system_generated/steps/") && file.starts_with("media_")))
-}
-
-/// One short line for an Antigravity CLI tool call. Waldo's tools arrive
-/// through its one tool for MCP servers.
-fn agy_tool_line(name: &str, params: &Value) -> String {
-    if name == "call_mcp_tool" {
-        let server = params["ServerName"].as_str().unwrap_or("");
-        let tool = params["ToolName"].as_str().unwrap_or("tool");
-        return tool_line(&format!("mcp__{server}__{tool}"), &params["Arguments"]);
-    }
-    let path = params["Path"].as_str().or_else(|| params["AbsolutePath"].as_str()).or_else(|| params["DirectoryPath"].as_str());
-    if let Some(c) = params["CommandLine"].as_str().or_else(|| params["Command"].as_str()) {
-        format!("$ {}", cut(c, 100))
-    } else if let Some(p) = path {
-        format!("{} {}", name.replace('_', " "), p.rsplit('/').next().unwrap_or(p))
-    } else {
-        tool_line(name, params)
-    }
-}
-
 /// Reads one run's output, line by line, into events. Claude Code and Codex
 /// send each message whole. Antigravity CLI sends its words in pieces, and
 /// this puts them back together.
 pub struct Reader {
-    agent: Agent,
+    connector: &'static Connector,
     /// Words of the message being written.
-    words: String,
+    pub(crate) words: String,
     /// The step those words belong to.
-    step: Option<u64>,
+    pub(crate) step: Option<u64>,
     /// The agent's last message: the answer if the run ends without one.
-    last: String,
+    pub(crate) last: String,
     /// Tool steps already told, so none is told twice.
-    told: HashSet<u64>,
+    pub(crate) told: HashSet<u64>,
     /// Tool calls so far.
-    steps: u32,
+    pub(crate) steps: u32,
     /// The last error the run reported, for a run that ends without saying so.
-    error: Option<String>,
-    started: Instant,
+    pub(crate) error: Option<String>,
+    pub(crate) started: Instant,
     done: bool,
 }
 
 impl Reader {
     pub fn new(agent: Agent) -> Reader {
+        Reader::of(agent.connector())
+    }
+
+    pub fn of(connector: &'static Connector) -> Reader {
         Reader {
-            agent,
+            connector,
             words: String::new(),
             step: None,
             last: String::new(),
@@ -1144,11 +940,7 @@ impl Reader {
 
     /// One line of the run's output.
     pub fn line(&mut self, line: &str) -> Vec<Ev> {
-        let out = match self.agent {
-            Agent::Claude => parse_line(line),
-            Agent::Gemini => self.agy(line),
-            Agent::OpenCode | Agent::Codex | Agent::Grok | Agent::Groq | Agent::OpenRouter => self.codex(line),
-        };
+        let out = (self.connector.read)(self, line);
         for ev in &out {
             match ev {
                 Ev::Say(t) => self.last = t.clone(),
@@ -1178,7 +970,7 @@ impl Reader {
         out
     }
 
-    fn flush(&mut self, out: &mut Vec<Ev>) {
+    pub(crate) fn flush(&mut self, out: &mut Vec<Ev>) {
         let t = self.words.trim().to_string();
         self.words.clear();
         if !t.is_empty() {
@@ -1187,160 +979,6 @@ impl Reader {
         }
     }
 
-    /// Antigravity CLI's `--output-format stream-json`.
-    fn agy(&mut self, line: &str) -> Vec<Ev> {
-        let Ok(v) = serde_json::from_str::<Value>(line) else { return Vec::new() };
-        let mut out = Vec::new();
-        match v["event"].as_str().unwrap_or("") {
-            "init" => {
-                if let Some(id) = v["conversation_id"].as_str().filter(|id| !id.is_empty()) {
-                    out.push(Ev::Session(id.to_string()));
-                }
-            }
-            "step_update" => {
-                let s = &v["step_update"];
-                let step = s["step_index"].as_u64();
-                let state = s["state"].as_str().unwrap_or("");
-                match s["step_type"].as_str().unwrap_or("") {
-                    "agent_response" => {
-                        if self.step != step {
-                            self.flush(&mut out);
-                            self.step = step;
-                        }
-                        if let Some(t) = s["text_delta"].as_str() {
-                            self.words.push_str(t);
-                        }
-                        if state != "ACTIVE" {
-                            self.flush(&mut out);
-                        }
-                    }
-                    "tool" => {
-                        self.flush(&mut out);
-                        let info = &s["tool_info"];
-                        let name = info["name"].as_str().or_else(|| s["tool_name"].as_str()).unwrap_or("tool");
-                        let params = &info["parameters"];
-                        if plumbing(name, params) {
-                            return out;
-                        }
-                        if let Some(i) = step {
-                            if self.told.insert(i) {
-                                self.steps += 1;
-                                out.push(Ev::Tool(agy_tool_line(name, params)));
-                            }
-                        }
-                        if state == "ERROR" {
-                            let why = info["error"]["message"].as_str().unwrap_or("The tool failed.");
-                            let first = why.lines().next().unwrap_or(why);
-                            out.push(Ev::ToolError(cut(&for_a_person(first), 220)));
-                        }
-                    }
-                    _ => {}
-                }
-            }
-            "result" => {
-                self.flush(&mut out);
-                let r = &v["result"];
-                let status = r["status"].as_str().unwrap_or("");
-                let refused: Vec<&str> = r["denied_actions"]
-                    .as_array()
-                    .map(|list| list.iter().filter_map(|d| d["action"].as_str()).collect())
-                    .unwrap_or_default();
-                // Its tools were refused and it said nothing: a success in name only.
-                let barred = !refused.is_empty() && r["response"].as_str().is_none_or(|t| t.trim().is_empty());
-                let ok = status == "SUCCESS" && !barred;
-                let answer = r["response"]
-                    .as_str()
-                    .map(str::trim)
-                    .filter(|t| !t.is_empty())
-                    .map(str::to_string)
-                    .unwrap_or_else(|| self.last.clone());
-                let secs = r["duration_seconds"].as_f64().unwrap_or_else(|| self.started.elapsed().as_secs_f64());
-                let mut note = if ok {
-                    done_note(secs, self.steps)
-                } else if status == "SUCCESS" {
-                    "The task is not finished.".to_string()
-                } else {
-                    let why = r["error"]
-                        .as_str()
-                        .or_else(|| r["error"]["message"].as_str())
-                        .unwrap_or(if status.is_empty() { "it failed" } else { status });
-                    format!("The run ended early: {}", cut(why, 200))
-                };
-                if !refused.is_empty() {
-                    note.push_str(&format!(" Antigravity CLI refused: {}.", refused.join(", ")));
-                }
-                // A run that never began has an empty id, which is no thread to carry on.
-                if let Some(id) = r["conversation_id"].as_str().filter(|id| !id.is_empty()) {
-                    out.push(Ev::Session(id.to_string()));
-                }
-                out.push(Ev::Done { ok, note, answer });
-            }
-            _ => {}
-        }
-        out
-    }
-
-    /// Codex's `exec --json`.
-    fn codex(&mut self, line: &str) -> Vec<Ev> {
-        let Ok(v) = serde_json::from_str::<Value>(line) else { return Vec::new() };
-        let mut out = Vec::new();
-        let item = &v["item"];
-        match v["type"].as_str().unwrap_or("") {
-            "thread.started" => {
-                if let Some(id) = v["thread_id"].as_str() {
-                    out.push(Ev::Session(id.to_string()));
-                }
-            }
-            "item.started" => match item["type"].as_str().unwrap_or("") {
-                "mcp_tool_call" => {
-                    self.steps += 1;
-                    let server = item["server"].as_str().unwrap_or("");
-                    let tool = item["tool"].as_str().unwrap_or("tool");
-                    out.push(Ev::Tool(tool_line(&format!("mcp__{server}__{tool}"), &item["arguments"])));
-                }
-                "command_execution" => {
-                    self.steps += 1;
-                    out.push(Ev::Tool(tool_line("Bash", &json!({ "command": item["command"] }))));
-                }
-                "web_search" => {
-                    self.steps += 1;
-                    out.push(Ev::Tool(format!("search {}", cut(item["query"].as_str().unwrap_or(""), 80)).trim().to_string()));
-                }
-                _ => {}
-            },
-            "item.completed" => match item["type"].as_str().unwrap_or("") {
-                "agent_message" => {
-                    let t = item["text"].as_str().unwrap_or("").trim();
-                    if !t.is_empty() {
-                        out.push(Ev::Say(t.to_string()));
-                    }
-                }
-                // A tool that said no comes back failed, with its words as the result.
-                "mcp_tool_call" if item["status"] == "failed" || item["error"].is_object() => {
-                    let why = item["error"]["message"]
-                        .as_str()
-                        .map(str::to_string)
-                        .unwrap_or_else(|| result_text(&item["result"]));
-                    let why = if why.trim().is_empty() { "The tool failed.".to_string() } else { why };
-                    out.push(Ev::ToolError(cut(&for_a_person(&why), 220)));
-                }
-                "error" => self.error = item["message"].as_str().map(str::to_string),
-                _ => {}
-            },
-            "turn.completed" => out.push(Ev::Done {
-                ok: true,
-                note: done_note(self.started.elapsed().as_secs_f64(), self.steps),
-                answer: self.last.clone(),
-            }),
-            "turn.failed" => {
-                let why = v["error"]["message"].as_str().unwrap_or("it failed");
-                out.push(Ev::Done { ok: false, note: format!("The run ended early: {}", cut(why, 200)), answer: self.last.clone() });
-            }
-            "error" => self.error = v["message"].as_str().map(str::to_string),
-            _ => {}
-        }
-        out
-    }
 }
 
 /// Waldo as a run's only MCP server.
@@ -1349,12 +987,6 @@ pub struct Server<'a> {
     pub waldo: &'a Path,
     /// Environment for it, such as where to put what the agent says.
     pub env: &'a [(String, String)],
-}
-
-/// The MCP config that gives a Claude Code run exactly one server: this Waldo.
-pub fn mcp_config(waldo: &Path, env: &[(String, String)]) -> String {
-    let env: serde_json::Map<String, Value> = env.iter().map(|(k, v)| (k.clone(), json!(v))).collect();
-    json!({ "mcpServers": { "waldo": { "command": waldo, "args": ["mcp"], "env": env } } }).to_string()
 }
 
 /// What an agent with no flag for its system prompt is told up front: who
@@ -1374,87 +1006,7 @@ these Waldo tools to see and drive the Mac.\n\n{}\n",
     )
 }
 
-/// A TOML string, for Codex's `-c` settings. A JSON string is one.
-fn toml_string(s: &str) -> String {
-    serde_json::to_string(s).unwrap_or_else(|_| "\"\"".into())
-}
-
-/// Waldo as Codex's MCP server, as one TOML inline table. Its tools need
-/// no approval, a paused tool call has fifteen minutes, and the run fails
-/// if Waldo does not start. Codex hands an MCP server only the environment
-/// it is given here.
-fn codex_server(server: &Server) -> String {
-    let env: Vec<String> = server.env.iter().map(|(k, v)| format!("{}={}", toml_string(k), toml_string(v))).collect();
-    format!(
-        "{{command={},args=[\"mcp\"],env={{{}}},required=true,tool_timeout_sec=900.0,default_tools_approval_mode=\"approve\"}}",
-        toml_string(&server.waldo.to_string_lossy()),
-        env.join(",")
-    )
-}
-
-/// Antigravity CLI's MCP config for its run folder: Waldo, and nothing else
-/// the folder adds. A paused tool call has fifteen minutes. Waldo's
-/// environment comes from the run's own.
-pub fn agy_mcp_config(waldo: &Path) -> String {
-    let v = json!({ "mcpServers": { "waldo": { "command": waldo, "args": ["mcp"], "timeoutSeconds": 900 } } });
-    format!("{}\n", serde_json::to_string_pretty(&v).unwrap_or_default())
-}
-
-/// Allows Waldo's tools in Antigravity CLI's settings, and keeps the rest
-/// as it was. A headless run cannot ask the person, so it refuses any tool
-/// its settings do not allow. Returns the new text, or None when the rule
-/// is there already. Refuses settings that bill a Gemini API key.
-pub fn agy_settings(text: &str) -> Result<Option<String>, String> {
-    let mut v: Value = if text.trim().is_empty() {
-        json!({})
-    } else {
-        serde_json::from_str(text).map_err(|e| {
-            format!("Antigravity CLI's settings.json is not plain JSON ({e}). Add \"{AGY_RULE}\" to permissions.allow in it.")
-        })?
-    };
-    if v.get("modelProvider").and_then(Value::as_str) == Some("gemini") {
-        return Err("Antigravity CLI is set to bill a Gemini API key: modelProvider is gemini in \
-~/.gemini/antigravity-cli/settings.json. Waldo runs on your Google AI plan. Remove modelProvider, then ask again."
-            .into());
-    }
-    let denied = v["permissions"]["deny"]
-        .as_array()
-        .is_some_and(|list| list.iter().any(|r| r == AGY_RULE || r == "mcp(*)" || r.as_str().is_some_and(|r| r.starts_with("mcp(waldo/"))));
-    if denied {
-        return Err("Antigravity CLI's settings deny Waldo's tools. Take the waldo rule out of permissions.deny in \
-~/.gemini/antigravity-cli/settings.json, or pick another AI with waldo use."
-            .into());
-    }
-    let not_object = "Antigravity CLI's settings.json is not laid out as Waldo expects. Add \"mcp(waldo/*)\" to permissions.allow in it.";
-    let root = v.as_object_mut().ok_or(not_object)?;
-    let perms = root.entry("permissions").or_insert_with(|| json!({})).as_object_mut().ok_or(not_object)?;
-    let allow = perms.entry("allow").or_insert_with(|| json!([])).as_array_mut().ok_or(not_object)?;
-    if allow.iter().any(|r| r == AGY_RULE || r == "mcp(*)") {
-        return Ok(None);
-    }
-    allow.push(json!(AGY_RULE));
-    let pretty = serde_json::to_string_pretty(&v).map_err(|e| e.to_string())?;
-    Ok(Some(format!("{pretty}\n")))
-}
-
-/// What `codex login status` printed, read for the plan: a run goes ahead
-/// only when Codex is signed in with ChatGPT.
-pub fn codex_signed_in(status: &str) -> Result<(), String> {
-    if status.contains("Logged in using ChatGPT") {
-        Ok(())
-    } else if status.contains("API key") {
-        Err("Codex is signed in with an API key, which bills per use. Waldo runs on your ChatGPT plan: \
-run codex logout, then codex login, and choose Sign in with ChatGPT."
-            .into())
-    } else if status.contains("Not logged in") {
-        Err("Codex is not signed in. Run codex login and choose Sign in with ChatGPT.".into())
-    } else {
-        let said = cut(status, 120);
-        Err(format!("Codex is not signed in with ChatGPT{}. Run codex login and choose Sign in with ChatGPT.", if said.is_empty() { String::new() } else { format!(" ({said})") }))
-    }
-}
-
-fn write_if_changed(path: &Path, text: &str) -> Result<(), String> {
+pub(crate) fn write_if_changed(path: &Path, text: &str) -> Result<(), String> {
     if std::fs::read_to_string(path).ok().as_deref() == Some(text) {
         return Ok(());
     }
@@ -1495,49 +1047,6 @@ pub fn write_whole(path: &Path, text: &str) -> Result<(), String> {
     })
 }
 
-/// Readies a run of `agent`, whose command is `bin`, and returns the folder
-/// the run starts in. Antigravity CLI reads its MCP servers and its standing
-/// instructions from the folder it starts in, so it gets a folder of
-/// Waldo's own, and its settings must allow Waldo's tools. Codex must be
-/// signed in with ChatGPT, not an API key.
-#[allow(clippy::disallowed_methods)] // asks codex how it is signed in: no typed API for that
-pub fn prepare(agent: Agent, bin: &Path, server: &Server) -> Result<PathBuf, String> {
-    match agent {
-        Agent::Claude | Agent::Grok | Agent::Groq | Agent::OpenRouter => Ok(home()),
-        Agent::OpenCode => Ok(acp_workdir()),
-        Agent::Codex => {
-            if api_key(Agent::Codex).is_some() {
-                return Ok(home());
-            }
-            let mut cmd = Command::new(bin);
-            cmd.args(["login", "status"]).stdin(std::process::Stdio::null());
-            crate::env::sanitize_command(&mut cmd);
-            let out = cmd
-                .output()
-                .map_err(|e| format!("Could not ask Codex how it is signed in: {e}"))?;
-            let said = format!("{}\n{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
-            codex_signed_in(&said)?;
-            Ok(home())
-        }
-        Agent::Gemini => {
-            let dir = crate::state::dir().join("agy");
-            let config = dir.join(".agents");
-            std::fs::create_dir_all(&config).map_err(|e| format!("Could not make {}: {e}", config.display()))?;
-            write_if_changed(&config.join("mcp_config.json"), &agy_mcp_config(server.waldo))?;
-            write_if_changed(&dir.join("AGENTS.md"), &instructions())?;
-            let settings = home().join(".gemini/antigravity-cli/settings.json");
-            let text = read_settings(&settings)?;
-            if let Some(new) = agy_settings(&text)? {
-                if let Some(parent) = settings.parent() {
-                    std::fs::create_dir_all(parent).map_err(|e| format!("Could not make {}: {e}", parent.display()))?;
-                }
-                write_if_changed(&settings, &new)?;
-            }
-            Ok(dir)
-        }
-    }
-}
-
 /// One task for one run.
 pub struct Task<'a> {
     pub text: &'a str,
@@ -1550,13 +1059,12 @@ pub struct Task<'a> {
 /// with Waldo's tools, on the person's own plan. It drops every API key
 /// from the environment. Waldo is the run's only MCP server, and Waldo's
 /// tools need no prompt. The hard stops still ask the person. `dir` is the
-/// folder from [`prepare`].
+/// folder from [`Connector::prepare`].
 pub fn command(agent: Agent, bin: &Path, task: &Task, server: &Server, dir: &Path) -> Command {
     command_with_thinking(agent, bin, task, None, server, dir)
 }
 
 /// Like [`command`], with an optional per-provider [`Thinking`] effort level.
-#[allow(clippy::disallowed_methods)] // the agent is a separate process by design
 pub fn command_with_thinking(
     agent: Agent,
     bin: &Path,
@@ -1565,82 +1073,7 @@ pub fn command_with_thinking(
     server: &Server,
     dir: &Path,
 ) -> Command {
-    let mut cmd = Command::new(bin);
-    crate::env::sanitize_command(&mut cmd);
-    match agent {
-        Agent::Claude => {
-            cmd.arg("-p").arg(task.text);
-            cmd.args(["--output-format", "stream-json", "--verbose"]);
-            cmd.arg("--mcp-config").arg(mcp_config(server.waldo, server.env)).arg("--strict-mcp-config");
-            cmd.args(["--allowedTools", "mcp__waldo"]);
-            cmd.args(["--disallowedTools", "Bash"]);
-            cmd.args(["--append-system-prompt", PROMPT]);
-            if let Some(id) = task.resume {
-                cmd.args(["--resume", id]);
-            }
-            if let Some(model) = task.model {
-                cmd.args(["--model", model]);
-            }
-            if let Some(t) = thinking.filter(|t| *t != Thinking::Off) {
-                let eff_model = task
-                    .model
-                    .map(str::to_string)
-                    .or_else(|| chosen_model_for(Agent::Claude))
-                    .unwrap_or_else(|| dynamic_default_model(Agent::Claude, false));
-                let cap = thinking_capability_for(Agent::Claude, &eff_model, false);
-                if let Some(effort) = cap.resolve_effort(t).filter(|e| e != "off") {
-                    cmd.args(["--effort", &effort]);
-                }
-            }
-        }
-        Agent::Gemini => {
-            // Waldo as its MCP server, and what it is told up front, are in
-            // `dir`. It hands its own environment on to Waldo.
-            let model = task.model.unwrap_or(AGY_MODEL);
-            let cap = thinking_capability_for(Agent::Gemini, model, false);
-            let requested = thinking.unwrap_or(Thinking::Low);
-            cmd.arg("-p").arg(task.text);
-            cmd.args(["--output-format", "stream-json", "--disable-slash-commands"]);
-            if let Some(effort) = cap.resolve_effort(requested).filter(|e| e != "off") {
-                cmd.args(["--effort", &effort]);
-            }
-            if let Some(id) = task.resume {
-                cmd.args(["--conversation", id]);
-            }
-            cmd.args(["--model", model]);
-            for (k, v) in server.env {
-                cmd.env(k, v);
-            }
-        }
-        Agent::OpenCode => {
-            cmd.args(["acp", "--cwd"]).arg(dir);
-        }
-        Agent::Codex | Agent::Grok | Agent::Groq | Agent::OpenRouter => {
-            cmd.args(["exec", "--json", "--skip-git-repo-check"]);
-            // Waldo replaces every MCP server the person set up, for this run only.
-            cmd.arg("-c").arg(format!("mcp_servers={{waldo={}}}", codex_server(server)));
-            cmd.arg("-c").arg(format!("developer_instructions={}", toml_string(&instructions())));
-            if let Some(t) = thinking.filter(|t| *t != Thinking::Off && *t != Thinking::Low) {
-                let effort = match t {
-                    Thinking::XHigh => "high",
-                    other => other.cli_effort(),
-                };
-                cmd.arg("-c").arg(format!("model_reasoning_effort={}", toml_string(effort)));
-            }
-            if let Some(model) = task.model {
-                cmd.args(["--model", model]);
-            }
-            if let Some(id) = task.resume {
-                cmd.args(["resume", id]);
-            }
-            cmd.arg("--").arg(task.text);
-        }
-    }
-    cmd.current_dir(dir);
-    for key in agent.api_keys() {
-        cmd.env_remove(key);
-    }
-    cmd
+    agent.connector().run(bin, &Turn { task, thinking, server, dir })
 }
 
 #[cfg(test)]

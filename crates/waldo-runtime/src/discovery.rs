@@ -21,6 +21,8 @@
 //! model catalog, `keys.json`, or `harnesses.json` change on disk.
 
 use crate::acp::{self, AcpProbeResult, AcpSpec, DiscoveredModel, ThinkingCapability};
+pub use crate::connector::Login;
+use crate::connector::{home as home_dir, work_dir as default_workdir};
 use crate::env;
 use crate::harness::{Agent, Thinking};
 use crate::session::{self, FileLock, PipeCapture};
@@ -268,20 +270,6 @@ pub fn custom_harnesses_file() -> PathBuf {
     crate::store::dir().join("harnesses.json")
 }
 
-fn home_dir() -> PathBuf {
-    std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| "/".into())
-}
-
-fn default_workdir() -> PathBuf {
-    let dir = state::dir().join("work");
-    let _ = std::fs::create_dir_all(&dir);
-    if dir.is_dir() {
-        dir
-    } else {
-        home_dir()
-    }
-}
-
 fn search_dirs() -> Vec<PathBuf> {
     let mut dirs: Vec<PathBuf> = std::env::var_os("PATH")
         .map(|p| std::env::split_paths(&p).collect())
@@ -351,75 +339,26 @@ pub fn find_binary(name: &str) -> Option<PathBuf> {
 
 // ---- Is it signed in? -------------------------------------------------------
 
-/// What an AI's own command says about its login. Waldo asks the command and
-/// never looks at the login itself.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Login {
-    In,
-    /// Installed, and signed out. What to do about it, in words for a person.
-    Out(String),
-    /// It did not say: an older version, or it did not answer in time.
-    Unsure,
-}
-
-impl Login {
-    fn known(&self) -> Option<bool> {
-        match self {
-            Login::In => Some(true),
-            Login::Out(_) => Some(false),
-            Login::Unsure => None,
-        }
-    }
-}
-
-/// Reads `claude auth status`, which prints JSON.
-fn claude_login(said: &str) -> Login {
-    let start = said.find('{').unwrap_or(0);
-    match serde_json::from_str::<Value>(&said[start..]).ok().and_then(|v| v["loggedIn"].as_bool()) {
-        Some(true) => Login::In,
-        Some(false) => Login::Out(Agent::Claude.signed_out().into()),
-        None => Login::Unsure,
-    }
-}
-
-/// Reads `agy login --status`: "Signed in as ...", or "Error: not signed in".
-fn agy_login(said: &str) -> Login {
-    let said = said.to_lowercase();
-    if said.contains("not signed in") {
-        Login::Out(Agent::Gemini.signed_out().into())
-    } else if said.contains("signed in as") {
-        Login::In
-    } else {
-        Login::Unsure
-    }
-}
-
 /// Runs the AI's own status command, without the API keys a run drops. It
 /// also returns what the command printed.
 #[allow(clippy::disallowed_methods)] // asks the AI's command whether it is signed in
 fn ask_login(agent: Agent, bin: &Path) -> (Login, String) {
-    let args: &[&str] = match agent {
-        Agent::Claude => &["auth", "status"],
-        Agent::Gemini => &["login", "--status"],
-        Agent::Codex => &["login", "status"],
-        _ => return (Login::Unsure, String::new()),
-    };
+    let c = agent.connector();
+    if c.status_args.is_empty() {
+        return (Login::Unsure, String::new());
+    }
     let mut cmd = Command::new(bin);
-    cmd.args(args);
-    for key in agent.api_keys() {
+    cmd.args(c.status_args);
+    for key in c.drop_env {
         cmd.env_remove(key);
     }
     env::sanitize_command(&mut cmd);
     let Ok((_, out, err)) = run_command_timeout(&mut cmd, None, CLI_PROBE_TIMEOUT) else {
         return (Login::Unsure, String::new());
     };
-    let said = format!("{}\n{}", String::from_utf8_lossy(&out), String::from_utf8_lossy(&err));
-    let login = match agent {
-        Agent::Claude => claude_login(&String::from_utf8_lossy(&out)),
-        Agent::Gemini => agy_login(&said),
-        _ => crate::harness::codex_signed_in(&said).map_or_else(Login::Out, |()| Login::In),
-    };
-    (login, said)
+    let out = String::from_utf8_lossy(&out);
+    let said = format!("{out}\n{}", String::from_utf8_lossy(&err));
+    ((c.login)(&out, &said), said)
 }
 
 /// Makes sure Waldo has looked at the AIs on this Mac once, so a pick rests
@@ -1460,6 +1399,7 @@ pub fn custom_harness_status_json(h: &DiscoveredHarness) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::connector::{agy::login as agy_login, claude::login as claude_login};
 
     #[test]
     fn parses_openai_and_gemini_http_model_responses() {
