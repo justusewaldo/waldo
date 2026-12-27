@@ -40,13 +40,20 @@ pub(crate) fn login(said: &str) -> Login {
     }
 }
 
+const TOO_OLD: &str = "This Claude Code is too old for Waldo. Open Terminal, type claude update, press Return, and ask again.";
+
 /// Claude Code says "Please run /login", which means nothing in Waldo's box.
+/// One from before `--tools` stops at the flag, and nothing runs.
 fn trouble(said: &str) -> Option<&'static str> {
+    if said.contains("unknown option '--tools'") {
+        return Some(TOO_OLD);
+    }
     said.to_lowercase().contains("run /login").then_some(CONNECTOR.signed_out)
 }
 
+/// It starts in Waldo's own folder, away from the person's files.
 fn prepare(_: &Path, _: &Server) -> Result<PathBuf, String> {
-    Ok(super::home())
+    Ok(super::work_dir())
 }
 
 /// The MCP config that gives a Claude Code run exactly one server: this Waldo.
@@ -61,6 +68,9 @@ fn build(cmd: &mut Command, turn: &Turn) {
     cmd.args(["--output-format", "stream-json", "--verbose"]);
     cmd.arg("--mcp-config").arg(mcp_config(server.waldo, server.env)).arg("--strict-mcp-config");
     cmd.args(["--allowedTools", "mcp__waldo"]);
+    // None of its own tools: a planted instruction could have it read a
+    // private file, and Waldo's tools could then send that out.
+    cmd.args(["--tools", ""]);
     cmd.args(["--disallowedTools", "Bash"]);
     cmd.args(["--append-system-prompt", PROMPT]);
     if let Some(id) = task.resume {
@@ -151,4 +161,40 @@ pub fn parse_line(line: &str) -> Vec<Ev> {
         _ => {}
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::harness::Task;
+
+    fn args(text: &str) -> Vec<String> {
+        let server = Server { waldo: Path::new("/bin/waldo"), env: &[] };
+        let task = Task { text, resume: None, model: None };
+        let cmd = CONNECTOR.run(Path::new("/bin/claude"), &Turn { task: &task, thinking: None, server: &server, dir: Path::new("/w") });
+        cmd.get_args().map(|a| a.to_string_lossy().to_string()).collect()
+    }
+
+    #[test]
+    fn a_run_has_no_tools_but_waldos() {
+        let args = args("open Notes");
+        assert!(args.windows(2).any(|w| w == ["--tools", ""]), "its own tools are off: {args:?}");
+        assert!(args.windows(2).any(|w| w == ["--allowedTools", "mcp__waldo"]));
+        assert!(args.iter().any(|a| a == "--strict-mcp-config"));
+    }
+
+    #[test]
+    fn it_starts_in_waldos_folder() {
+        let _turn = crate::state::TEST_HOME.lock().unwrap_or_else(|e| e.into_inner());
+        let server = Server { waldo: Path::new("/bin/waldo"), env: &[] };
+        let dir = (CONNECTOR.prepare)(Path::new("/bin/claude"), &server).unwrap();
+        assert!(dir.starts_with(crate::state::dir()) && dir.ends_with("work"), "{}", dir.display());
+    }
+
+    /// The line is as Claude Code prints it for a flag it does not know.
+    #[test]
+    fn an_old_one_says_to_update() {
+        assert_eq!(trouble("The run failed: error: unknown option '--tools'"), Some(TOO_OLD));
+        assert_eq!(trouble("usage limit reached"), None);
+    }
 }
