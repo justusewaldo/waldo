@@ -2,6 +2,8 @@
 
 **Waldo lets the Claude Code or Antigravity you already have use the apps on your Mac.** He asks you before he pays, sends, uses a password, or deletes.
 
+**Free for personal use. Business use needs a [paid license](COMMERCIAL-LICENSE.md) for each machine, on trust.** Source available, not open source.
+
 ## Install
 
 Paste this into your coding agent:
@@ -16,7 +18,7 @@ cd waldo
 make app-install
 ```
 
-Needs Apple silicon, macOS 14 or newer, Rust, the Xcode command line tools, and Claude Code or Antigravity, signed in.
+Needs Apple silicon, macOS 14 or newer, Rust, Xcode command line tools, and Claude Code or Antigravity, signed in. macOS asks you to allow Accessibility and Screen Recording.
 
 ## Try
 
@@ -28,14 +30,13 @@ Press control-option-W and type:
 
 ## Hack it
 
-- **Your own AI:** [one JSON entry or one Rust file](docs/connectors.md).
-- **A new tool:** [six steps](docs/connectors.md#add-a-tool).
+[Add your own AI or tool](docs/connectors.md).
 
 ## Before you trust it
 
-- The hard stops are guard rails, not a jail. They are a list of rules, and [they miss things](docs/limits.md).
-- Your screen goes to the AI you use.
+- The hard stops are a list of rules, and [they miss things](docs/limits.md).
+- Your AI sees your screen.
 - Anthropic has not settled whether apps like this may run on a Claude plan. [Your account could be affected](docs/logins-and-terms.md).
 - Got past a hard stop? [Report it in private](SECURITY.md).
 
-[Apache 2.0](LICENSE). Not affiliated with Anthropic or Google.
+[Which license you need](docs/licensing.md). Not affiliated with Anthropic or Google.

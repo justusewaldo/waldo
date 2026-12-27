@@ -4,7 +4,8 @@
 
 <!-- RELEASE DAY: put the date in the heading. -->
 
-- Waldo.app: type a task and watch him work, on the Claude Code or Antigravity you have. All of it is open source.
+- Waldo.app: type a task and watch him work, on the Claude Code or Antigravity you have. Anyone can read all of the source.
+- **The license changed**, from Apache 2.0 to [PolyForm Noncommercial 1.0.0](LICENSE). Personal use is free. Business use needs a [paid license](COMMERCIAL-LICENSE.md) for each machine. Waldo is now source available, not open source. 0.4.0 and older stay under Apache 2.0.
 - One file adds an AI. An AI that speaks the Agent Client Protocol needs no code.
 - **From 0.4.0:** the top-left corner no longer stops Waldo. Use esc, Stop, or `waldo stop`. `waldo corner on` brings it back.
 - **From 0.4.0:** he shows on screen, and holds your mouse and keyboard while he acts. `WALDO_OVERLAY=off` stops both.
@@ -14,7 +15,7 @@
 - Hard stops: terminals ask and show the command, Waldo looks again before each click, and a yes counts for one app and one site. The AI cannot act on Waldo himself. Bypass mode turns the questions off. It starts off.
 - Typed text is never logged. Screenshots are kept only after `waldo traces on`.
 
-## Before 1.0.0
+## Before 1.0.0, under Apache 2.0
 
 - [0.4.0](https://github.com/justusewaldo/waldo/releases/tag/v0.4.0): install from crates.io.
 - 0.3.0: OS Control became Waldo.
